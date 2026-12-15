@@ -29,9 +29,9 @@ server/
   internal/store/        SQLite 读写与迁移
   migrations/            按文件名顺序执行的 SQL
 extension/
-  src/background/        右键菜单、同步调度、工具栏角标
+  src/background/        右键菜单、地址栏搜索、自动打标签、同步调度、工具栏角标
   src/popup/             书签列表、标签栏、暂存
-  src/options/           服务端地址、标签管理、导入
+  src/options/           服务端地址、自动打标签、标签管理、导入
   src/onboarding/        首次填写地址和 Token
   src/lib/               操作、同步、排序、导入、图标
 ```
@@ -56,7 +56,7 @@ SQLite 以 WAL 打开，外键开启，`busy_timeout` 5 秒，`synchronous=NORMA
 
 | 键 | 内容 |
 | --- | --- |
-| `settings` | 服务端地址和 Token |
+| `settings` | 服务端地址和 Token，以及自动打标签的 API 地址和 Key（留空则不打标签） |
 | `cache` | 最近一次拉取的书签、暂存、标签元数据，以及当时的 `version` |
 | `outbox` | 已在本地生效、尚未被服务端确认的操作 |
 | `failed` | 服务端拒绝、不会自动重试的批次 |
@@ -65,6 +65,8 @@ SQLite 以 WAL 打开，外键开启，`busy_timeout` 5 秒，`synchronous=NORMA
 
 弹出页看到的列表是 `buildState(cache, outbox)`：先铺开缓存，再按顺序把 outbox 里的操作叠上去。服务端确认之后，这些操作从 outbox 删除，同一变化改由拉取结果体现。
 
-权限：`contextMenus`、`storage`、`alarms`、`bookmarks`、`favicon`、`activeTab`、`unlimitedStorage`。读取浏览历史（访问频率排序）和标签页（暂存窗口）是可选权限，第一次用到时再申请。主机权限也是可选的，配好服务端地址后再向该来源申请。
+权限：`contextMenus`、`storage`、`alarms`、`bookmarks`、`favicon`、`activeTab`、`unlimitedStorage`。读取浏览历史（访问频率排序）和标签页（暂存窗口）是可选权限，第一次用到时再申请。服务端和自动打标签的主机权限也是可选的，配好地址后再向该来源申请。
+
+地址栏关键字是 `lp`（manifest 的 `omnibox.keyword`）。输入 `lp` 并按空格后，按弹出页搜索框的规则匹配标题、链接和标签（大小写不敏感），排序用弹出页当前的排序。选了「访问频率」但还没授权历史记录时，改按最近添加。输入关键词后，高亮的默认行是第一条匹配，回车打开它，下面最多再列 6 条；关键词为空时回车留在当前页。方向键选中某一条后，按地址栏本身的打开方式进入当前标签页、新标签页或后台标签页。
 
 同步协议见 [同步](sync.md)，字段和排序规则见 [数据模型](model.md)，HTTP 形状见 [API](api.md)。

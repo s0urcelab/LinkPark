@@ -1,6 +1,6 @@
 import { rankBetween } from './rank'
 import { defaultStashName } from './stash'
-import { hasTag, normalizeTag, normalizeTags, tagKey, UNTAGGED } from './tags'
+import { hasTag, normalizeTag, normalizeTags, tagKey, UNTAGGED, UNTAGGED_LABEL } from './tags'
 import type { Bookmark, Cache, Entity, Op, PullResponse, Stash, StashItem, StashUpdatePayload, TagMeta, TagUpdatePayload, UpdatePayload } from './types'
 
 export function newId(): string {
@@ -40,7 +40,7 @@ export function makeDeleteOp(id: string, entity: Entity = 'bookmark'): Op {
   return { op_id: newId(), entity, type: 'delete', id, client_ts: Date.now() }
 }
 
-/** Edits a tag by name; UNTAGGED addresses the virtual tag (which can't be renamed). */
+/** Edits a tag by name. UNTAGGED addresses the default group: `name` changes its label only. */
 export function makeTagOp(name: string, patch: TagUpdatePayload): Op {
   const payload = { ...patch }
   if (payload.name !== undefined) payload.name = normalizeTag(payload.name)
@@ -72,7 +72,11 @@ function retagAll(s: Entities, key: string, to: string | null, ts: number): void
 
 function applyTagUpdate(s: Entities, name: string, p: TagUpdatePayload, ts: number): void {
   let key = tagKey(name)
-  if (p.name && key !== UNTAGGED && p.name !== name) {
+  if (key === UNTAGGED && p.name !== undefined) {
+    const label = !p.name || p.name === UNTAGGED_LABEL ? '' : p.name
+    const cur: TagMeta = s.tags[key] ?? { name: UNTAGGED, rank: '', pinned: true }
+    s.tags[key] = { ...cur, label }
+  } else if (p.name && p.name !== name) {
     const toKey = tagKey(p.name)
     const merging = toKey !== key && Object.values(s.bookmarks).some((b) => hasTag(b, toKey))
     retagAll(s, key, p.name, ts)

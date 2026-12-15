@@ -54,25 +54,42 @@ func (s *Store) applyTagOp(ctx context.Context, tx *sql.Tx, op model.Op) (model.
 
 func (s *Store) tagUpdate(ctx context.Context, tx *sql.Tx, key string, p model.TagUpdatePayload) (model.OpStatus, error) {
 	status := model.StatusIgnored
+	label := ""
+	labelSet := false
 	if p.Name != nil {
-		if key == model.UntaggedKey {
-			return "", invalid("the untagged tag cannot be renamed")
-		}
 		to, err := normalizeTag(*p.Name, false)
 		if err != nil {
 			return "", err
 		}
-		if to == "" {
-			return "", invalid("tag name is required")
-		}
-		if to != key {
-			if status, err = s.tagRename(ctx, tx, key, to); err != nil {
-				return "", err
+		if key == model.UntaggedKey {
+			// The group stays the bucket for bookmarks with no tags; only its label changes.
+			if to == model.UntaggedLabel {
+				to = ""
 			}
-			key = to
+			if to != "" {
+				var taken int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tags WHERE name = ?`, to).Scan(&taken); err != nil {
+					return "", err
+				}
+				if taken > 0 {
+					return "", invalid("tag %q already exists", to)
+				}
+			}
+			label = to
+			labelSet = true
+		} else {
+			if to == "" {
+				return "", invalid("tag name is required")
+			}
+			if to != key {
+				if status, err = s.tagRename(ctx, tx, key, to); err != nil {
+					return "", err
+				}
+				key = to
+			}
 		}
 	}
-	if p.Rank == nil && p.Pinned == nil {
+	if p.Rank == nil && p.Pinned == nil && !labelSet {
 		return status, nil
 	}
 
@@ -84,10 +101,13 @@ func (s *Store) tagUpdate(ctx context.Context, tx *sql.Tx, key string, p model.T
 	case !errors.Is(err, sql.ErrNoRows):
 		return "", err
 	}
-	rank, pinned := "", key == model.UntaggedKey
-	err = tx.QueryRowContext(ctx, `SELECT rank, pinned FROM tag_meta WHERE name = ?`, key).Scan(&rank, &pinned)
+	rank, pinned, storedLabel := "", key == model.UntaggedKey, ""
+	err = tx.QueryRowContext(ctx, `SELECT rank, pinned, label FROM tag_meta WHERE name = ?`, key).Scan(&rank, &pinned, &storedLabel)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
+	}
+	if !labelSet {
+		label = storedLabel
 	}
 	if p.Rank != nil {
 		if !validRank(*p.Rank) {
@@ -102,10 +122,10 @@ func (s *Store) tagUpdate(ctx context.Context, tx *sql.Tx, key string, p model.T
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO tag_meta (name, rank, pinned, updated_at) VALUES (?, ?, ?, ?)
+		INSERT INTO tag_meta (name, rank, pinned, label, updated_at) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (name) DO UPDATE SET name = excluded.name, rank = excluded.rank, pinned = excluded.pinned,
-			updated_at = excluded.updated_at`,
-		key, rank, pinned, s.nowMs())
+			label = excluded.label, updated_at = excluded.updated_at`,
+		key, rank, pinned, label, s.nowMs())
 	if err != nil {
 		return "", err
 	}
@@ -272,7 +292,7 @@ func (s *Store) importTagMeta(ctx context.Context, tx *sql.Tx, metas []model.Tag
 // metadata of vanished tags is kept so a re-created tag returns to its old place.
 func listTagMeta(ctx context.Context, tx *sql.Tx) ([]model.TagMeta, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT m.name, m.rank, m.pinned FROM tag_meta m
+		SELECT m.name, m.rank, m.pinned, m.label FROM tag_meta m
 		WHERE m.name = '' OR EXISTS (SELECT 1 FROM tags t WHERE t.name = m.name)
 		ORDER BY m.rank, m.name`)
 	if err != nil {
@@ -282,7 +302,7 @@ func listTagMeta(ctx context.Context, tx *sql.Tx) ([]model.TagMeta, error) {
 	out := []model.TagMeta{}
 	for rows.Next() {
 		var m model.TagMeta
-		if err := rows.Scan(&m.Name, &m.Rank, &m.Pinned); err != nil {
+		if err := rows.Scan(&m.Name, &m.Rank, &m.Pinned, &m.Label); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

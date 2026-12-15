@@ -18,15 +18,21 @@ type Bookmark struct {
 	Version   int64  `json:"version"`
 }
 
-// UntaggedKey is the TagMeta name of the virtual "未分类" tag, which holds every
+// UntaggedKey is the TagMeta name of the virtual default group, which holds every
 // bookmark without tags. Real tags are never empty.
 const UntaggedKey = ""
 
+// UntaggedLabel is the display name of that group until the user renames it.
+const UntaggedLabel = "未分类"
+
 // TagMeta is the user's ordering and pinning of a tag.
+// Label is only used by the default group; empty means UntaggedLabel. Renaming it
+// does not tag any bookmark, and the group cannot be deleted.
 type TagMeta struct {
 	Name   string `json:"name"`
 	Rank   string `json:"rank"`
 	Pinned bool   `json:"pinned"`
+	Label  string `json:"label,omitempty"`
 }
 
 type StashItem struct {
@@ -90,7 +96,8 @@ type UpdatePayload struct {
 }
 
 // TagUpdatePayload: Name renames the tag on every bookmark (merging into an existing
-// tag of that name); Rank and Pinned edit its metadata.
+// tag of that name). On the default group it only changes Label. Rank and Pinned
+// edit its metadata.
 type TagUpdatePayload struct {
 	Name   *string `json:"name"`
 	Rank   *string `json:"rank"`

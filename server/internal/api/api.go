@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -75,16 +76,53 @@ func (r *statusRecorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// logging writes one line per API call. Health checks and CORS preflights are skipped.
+// 4xx is a warning and 5xx is an error, so a bad token or a store failure stands out.
 func (s *Server) logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		if r.URL.Path == "/healthz" {
-			return
+		level := slog.LevelInfo
+		if rec.status >= 500 {
+			level = slog.LevelError
+		} else if rec.status >= 400 {
+			level = slog.LevelWarn
 		}
-		s.log.Info("request", "method", r.Method, "path", r.URL.Path, "status", rec.status, "dur", time.Since(start))
+		attrs := []slog.Attr{
+			slog.Int("status", rec.status),
+			slog.Duration("dur", time.Since(start)),
+			slog.String("remote", remoteHost(r.RemoteAddr)),
+		}
+		if fwd := forwardedClient(r.Header.Get("X-Forwarded-For")); fwd != "" {
+			attrs = append(attrs, slog.String("forwarded", fwd))
+		}
+		s.log.LogAttrs(r.Context(), level, r.Method+" "+r.URL.RequestURI(), attrs...)
 	})
+}
+
+func remoteHost(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
+
+// forwardedClient is the first X-Forwarded-For hop. The proxy address stays in remote.
+func forwardedClient(h string) string {
+	h = strings.TrimSpace(h)
+	if i := strings.IndexByte(h, ','); i >= 0 {
+		h = strings.TrimSpace(h[:i])
+	}
+	if len(h) > 128 {
+		h = h[:128]
+	}
+	return h
 }
 
 func (s *Server) handleOps(w http.ResponseWriter, r *http.Request) {

@@ -4,3 +4,4 @@ server/data/
 server/bin/
 *.db
 *.db-*
+design/api_key

@@ -97,7 +97,6 @@ func TestTagMeta(t *testing.T) {
 
 	for _, op := range []model.Op{
 		{OpID: "x1", Entity: model.EntityTag, Type: model.OpDelete, ID: ""},
-		tagOp("x2", "", model.TagUpdatePayload{Name: ptr("foo")}),
 		tagOp("x3", "go", model.TagUpdatePayload{Rank: ptr("!")}),
 	} {
 		_, _, err := s.ApplyOps(context.Background(), []model.Op{op})
@@ -105,6 +104,31 @@ func TestTagMeta(t *testing.T) {
 		if !errors.As(err, &ve) {
 			t.Fatalf("%s should be rejected, got %v", op.OpID, err)
 		}
+	}
+}
+
+func TestUntaggedLabel(t *testing.T) {
+	s := newTestStore(t)
+	mustApply(t, s, createOp("o1", "b1", "https://a.com"), createOp("o2", "b2", "https://b.com", "go"))
+	mustApply(t, s, tagOp("o3", "", model.TagUpdatePayload{Name: ptr("待整理")}))
+	if m := metaByName(t, s)[""]; m.Label != "待整理" || !m.Pinned {
+		t.Fatalf("label: %+v", m)
+	}
+	if len(tagsByURL(t, s)["https://a.com"]) != 0 {
+		t.Fatal("renaming the default group must not tag its bookmarks")
+	}
+	mustApply(t, s, tagOp("o4", "", model.TagUpdatePayload{Rank: ptr("a")}))
+	if m := metaByName(t, s)[""]; m.Label != "待整理" || m.Rank != "a" {
+		t.Fatalf("rank update should keep the label: %+v", m)
+	}
+	mustApply(t, s, tagOp("o5", "", model.TagUpdatePayload{Name: ptr("未分类")}))
+	if metaByName(t, s)[""].Label != "" {
+		t.Fatal("the default label should clear")
+	}
+	_, _, err := s.ApplyOps(context.Background(), []model.Op{tagOp("o6", "", model.TagUpdatePayload{Name: ptr("GO")})})
+	var ve *ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("the default group cannot take an existing tag's name, got %v", err)
 	}
 }
 

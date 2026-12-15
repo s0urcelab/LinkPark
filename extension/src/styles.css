@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import 'tw-animate-css';
 
 @theme {
   --font-sans: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
@@ -11,6 +12,67 @@
   --color-sage: #e4e9e3;
 }
 
+/* shadcn/ui tokens (`@/components/ui/*`), mapped onto the brand palette above. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: var(--color-charcoal);
+  --popover: #ffffff;
+  --popover-foreground: var(--color-charcoal);
+  --border: var(--color-sage);
+  --input: var(--color-sage);
+  --ring: var(--color-forest);
+  --primary: var(--color-forest);
+  --primary-foreground: #ffffff;
+  --secondary: var(--color-sage);
+  --secondary-foreground: var(--color-charcoal);
+  --muted: var(--color-sage);
+  --muted-foreground: rgb(38 51 47 / 0.5);
+  --accent: var(--color-sage);
+  --accent-foreground: var(--color-charcoal);
+  --destructive: #b91c1c;
+}
+
+/* The popup follows the system theme, so does the shadcn palette. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #18181b; /* zinc-900 */
+    --foreground: #f4f4f5; /* zinc-100 */
+    --popover: #27272a; /* zinc-800 */
+    --popover-foreground: #f4f4f5;
+    --border: #3f3f46; /* zinc-700 */
+    --input: #3f3f46;
+    --ring: var(--color-mint);
+    --primary: var(--color-mint);
+    --primary-foreground: var(--color-forest);
+    --secondary: #3f3f46;
+    --secondary-foreground: #f4f4f5;
+    --muted: #3f3f46;
+    --muted-foreground: #a1a1aa; /* zinc-400 */
+    --accent: #3f3f46;
+    --accent-foreground: #f4f4f5;
+    --destructive: #ef4444;
+  }
+}
+
 html {
   color-scheme: light dark;
 }
@@ -20,6 +82,13 @@ html {
   button:not(:disabled),
   [role='button']:not([aria-disabled='true']) {
     cursor: pointer;
+  }
+
+  /* shadcn/ui components use bare `border` and expect it to pick up the theme. */
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
   }
 }
 
@@ -55,6 +124,12 @@ body {
   overflow-y: auto;
   scrollbar-gutter: stable;
   padding-right: 4px;
+
+  /* Frozen while a floating panel is anchored to a row inside it: the gutter is
+     still reserved, so hiding the overflow keeps the row where the panel points. */
+  &[data-frozen='true'] {
+    overflow-y: hidden;
+  }
 
   &::-webkit-scrollbar-thumb {
     background: transparent;

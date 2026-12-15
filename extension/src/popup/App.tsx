@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArchiveIcon, ComfortableIcon, CompactIcon, PlusIcon, SearchIcon, XIcon } from '../components/icons'
+import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { ArchiveIcon, ComfortableIcon, CompactIcon, SearchIcon, XIcon } from '../components/icons'
 import { useDragReorder } from '../components/useDragReorder'
+import { useLockedScroll } from '../components/useLockedScroll'
 import { useStorage } from '../components/useStorage'
 import { HISTORY_PERMISSION, useVisitCounts } from '../components/useVisitCounts'
 import { send } from '../lib/messages'
@@ -9,6 +11,7 @@ import { rankBetween } from '../lib/rank'
 import { getItem, isConfigured, setItem, type PopupState, type PopupTab } from '../lib/storage'
 import { buildTagList, relatedTags, tagKey } from '../lib/tags'
 import { BookmarkItem } from './BookmarkItem'
+import { BookmarkMenu } from './BookmarkMenu'
 import { SortMenu } from './SortMenu'
 import { StashView } from './StashView'
 import { TagBar } from './TagBar'
@@ -29,6 +32,19 @@ export function App() {
   const [stashOpen, setStashOpen] = useState<string[]>([])
   const [editing, setEditing] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  /**
+   * Row the shared list menu acts on. Radix keeps the menu content mounted only while
+   * open, so this must survive the right-click that opens it rather than being local to a
+   * row.
+   */
+  const [menuFor, setMenuFor] = useState<string | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  /**
+   * Row id the pointer is currently over. Synced during `contextmenu` in a ref because
+   * Radix opens the menu synchronously from that same event, before React re-renders, so
+   * `menuFor` would still be the previous row when `onOpenChange` runs.
+   */
+  const menuForRef = useRef<string | null>(null)
 
   const listRef = useRef<HTMLUListElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -67,6 +83,8 @@ export function App() {
   const needsHistory = sort === 'visits' && historyGranted === false
   const effectiveSort: SortKey = needsHistory ? 'added' : sort
   const sorted = useMemo(() => sortBookmarks(filtered, effectiveSort, visits), [filtered, effectiveSort, visits])
+  // Row the shared list menu acts on, resolved now that the order is known.
+  const menuTarget = useMemo(() => sorted.find((b) => b.id === menuFor), [sorted, menuFor])
   // Visit-ordered lists reshuffle once history loads; restore scroll only after that.
   const orderSettled = effectiveSort !== 'visits' || visits !== undefined
 
@@ -103,6 +121,13 @@ export function App() {
     el.scrollTop = pendingScroll.current
     pendingScroll.current = null
   }, [listMounted, sorted, orderSettled])
+
+  // A floating editor is anchored to its row, so the list must not move under it.
+  useLockedScroll(listRef, editing !== null, () => {
+    const el = listRef.current
+    // Opening the editor on a bookmark that was just added may leave its row off-screen.
+    if (el && editing) el.querySelector(`[data-bookmark-id="${CSS.escape(editing)}"]`)?.scrollIntoView({ block: 'nearest' })
+  })
 
   /** User-initiated changes to the result set start from the top again. */
   const resetPosition = () => {
@@ -168,20 +193,6 @@ export function App() {
     effectiveSort === 'default' && editing === null,
   )
 
-  const addCurrent = async () => {
-    const [active] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (!active?.url) return setToast('无法获取当前页面')
-    try {
-      const res = await send({ type: 'add', url: active.url, title: active.title ?? active.url, favicon: active.favIconUrl })
-      if (res.status === 'unconfigured') return
-      setToast(res.status === 'added' ? '已添加' : '该页面已收藏')
-      switchTab('all')
-      setEditing(res.id)
-    } catch (e) {
-      setToast((e as Error).message)
-    }
-  }
-
   if (!cache || !outbox || !settings || !prefs || !restored) return <div className="h-[560px] w-[380px]" />
 
   if (!isConfigured(settings)) {
@@ -243,14 +254,6 @@ export function App() {
           onClick={() => switchTab(inStash ? 'all' : 'stash')}
         >
           <ArchiveIcon width={16} height={16} />
-          {!inStash && stashCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-4 rounded-full bg-forest px-1 text-center text-[10px] leading-4 font-medium text-white ring-2 ring-white dark:bg-mint dark:text-forest dark:ring-zinc-900">
-              {stashCount > 99 ? '99+' : stashCount}
-            </span>
-          )}
-        </button>
-        <button className="icon-btn" title="收藏当前页面" onClick={addCurrent}>
-          <PlusIcon width={16} height={16} />
         </button>
       </div>
 
@@ -274,37 +277,68 @@ export function App() {
             </button>
           </Toolbar>
 
-          <ul
-            ref={listRef}
-            className="scroll-area mx-3 mt-1.5 flex-1 pb-2"
-            onScroll={(e) => {
-              scrollTop.current = e.currentTarget.scrollTop
-              scheduleSave()
+          <ContextMenu
+            open={menuOpen}
+            onOpenChange={(next) => {
+              // A right-click that missed every row must not open an all-disabled menu,
+              // so only let the trigger open it after it targeted a row.
+              if (next && !menuForRef.current) return
+              setMenuOpen(next)
+              if (!next) setMenuFor(null)
             }}
           >
-            {sorted.map((b, i) => (
-              <BookmarkItem
-                key={b.id}
-                bookmark={b}
-                compact={compact}
-                query={queries.all}
-                visits={effectiveSort === 'visits' ? (visits?.get(visitKey(b.url)) ?? 0) : undefined}
-                pending={pending.has(b.id)}
-                editing={editing === b.id}
-                allTags={tagNames}
-                onEdit={() => setEditing(b.id)}
-                onDone={() => setEditing(null)}
-                onTagClick={showTag}
-                rowProps={reorder.rowProps(i)}
-                rowClass={reorder.rowClass(i)}
-              />
-            ))}
-            {filtered.length === 0 && (
-              <li className="py-16 text-center text-sm text-charcoal/40 dark:text-zinc-500">
-                {view.length === 0 ? '还没有书签，右键网页即可添加' : '没有匹配的书签'}
-              </li>
-            )}
-          </ul>
+            <ContextMenuTrigger asChild>
+              <ul
+                ref={listRef}
+                className="scroll-area mx-3 mt-1.5 mb-3 flex-1 pb-2"
+                // The editor panel is anchored to its row, so freezing the list keeps the
+                // two together; the popover itself still scrolls internally.
+                data-frozen={editing !== null}
+                onScroll={(e) => {
+                  scrollTop.current = e.currentTarget.scrollTop
+                  scheduleSave()
+                }}
+                // Runs before the trigger's own handler, so the menu already knows its row
+                // when it opens. The trigger spans the whole list, gaps included, so no
+                // right-click inside it can fall through to the browser's native menu.
+                onContextMenu={(e) => {
+                  const row = (e.target as HTMLElement).closest<HTMLElement>('[data-bookmark-id]')
+                  const id = row?.dataset.bookmarkId ?? null
+                  menuForRef.current = id
+                  setMenuFor(id)
+                }}
+              >
+                {sorted.map((b, i) => (
+                  <BookmarkItem
+                    key={b.id}
+                    bookmark={b}
+                    compact={compact}
+                    query={queries.all}
+                    visits={effectiveSort === 'visits' ? (visits?.get(visitKey(b.url)) ?? 0) : undefined}
+                    pending={pending.has(b.id)}
+                    editing={editing === b.id}
+                    allTags={tagNames}
+                    onDone={() => setEditing(null)}
+                    onTagClick={showTag}
+                    rowProps={reorder.rowProps(i)}
+                    rowClass={reorder.rowClass(i)}
+                  />
+                ))}
+                {filtered.length === 0 && (
+                  <li className="py-16 text-center text-sm text-charcoal/40 dark:text-zinc-500">
+                    {view.length === 0 ? '还没有书签，右键网页即可添加' : '没有匹配的书签'}
+                  </li>
+                )}
+              </ul>
+            </ContextMenuTrigger>
+            <BookmarkMenu
+              bookmark={menuTarget}
+              bookmarks={view}
+              onEdit={setEditing}
+              onDismiss={(id) => setEditing((cur) => (cur === id ? null : cur))}
+              onNotify={setToast}
+            />
+          </ContextMenu>
         </>
       )}
 

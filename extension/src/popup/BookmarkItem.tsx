@@ -1,10 +1,8 @@
-import { useEffect, useState, type HTMLAttributes, type MouseEvent } from 'react'
+import type { HTMLAttributes, KeyboardEvent, MouseEvent } from 'react'
 import { Favicon } from '../components/Favicon'
 import { Highlight } from '../components/Highlight'
-import { EditIcon, TrashIcon } from '../components/icons'
-import { TagInput } from '../components/TagInput'
-import { send } from '../lib/messages'
-import type { Bookmark, UpdatePayload } from '../lib/types'
+import type { Bookmark } from '../lib/types'
+import { BookmarkEditor } from './BookmarkEditor'
 
 interface Props {
   bookmark: Bookmark
@@ -15,9 +13,9 @@ interface Props {
   visits?: number
   /** Current search, highlighted in the row. */
   query: string
+  /** This row's floating editor is open. */
   editing: boolean
   allTags: string[]
-  onEdit(): void
   onDone(): void
   onTagClick(tag: string): void
   /** Extra attributes (e.g. drag handlers) and classes for the row element. */
@@ -33,66 +31,61 @@ function hostname(url: string): string {
   }
 }
 
-export function BookmarkItem({ bookmark: b, pending, compact, visits, query, editing, allTags, onEdit, onDone, onTagClick, rowProps, rowClass = '' }: Props) {
-  const [confirmDelete, setConfirmDelete] = useState(false)
-
-  useEffect(() => {
-    if (!confirmDelete) return
-    const t = setTimeout(() => setConfirmDelete(false), 3000)
-    return () => clearTimeout(t)
-  }, [confirmDelete])
-
-  if (editing) return <Editor bookmark={b} allTags={allTags} onDone={onDone} />
-
+/**
+ * One bookmark row. The edit/delete actions live in the list's shared context menu
+ * (see `App`), so a right-click anywhere in the list opens the same menu positioned at
+ * the pointer, and no row can leak the browser's native menu.
+ */
+export function BookmarkItem({ bookmark: b, pending, compact, visits, query, editing, allTags, onDone, onTagClick, rowProps, rowClass = '' }: Props) {
   const open = (e: MouseEvent) => {
+    // `auxclick` also fires for the right button, which belongs to the context menu.
+    if (e.button !== 0 && e.button !== 1) return
     const background = e.ctrlKey || e.metaKey || e.button === 1
     void chrome.tabs.create({ url: b.url, active: !background })
     if (!background) window.close()
   }
 
-  const remove = () => {
-    if (!confirmDelete) return setConfirmDelete(true)
-    void send({ type: 'delete', id: b.id })
+  /**
+   * Rows open by right-click, but the title button is the only focusable target, so
+   * forward the keyboard gestures (menu key / Shift+F10) as a synthetic right-click
+   * that bubbles up to the list's menu trigger.
+   */
+  const openMenuFromKeyboard = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+    e.preventDefault()
+    const r = e.currentTarget.getBoundingClientRect()
+    e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 24, clientY: r.top + r.height / 2 }))
   }
 
-  const actions = (
-    <div className={`flex shrink-0 items-center gap-0.5 ${confirmDelete ? '' : 'opacity-0 group-hover:opacity-100'}`}>
-      {!confirmDelete && (
-        <button className={`btn-ghost ${compact ? 'p-1' : 'p-1.5'}`} title="编辑" onClick={onEdit}>
-          <EditIcon width={14} height={14} />
-        </button>
-      )}
-      <button
-        className={`btn-danger ${compact ? 'p-1' : 'p-1.5'} ${confirmDelete ? 'bg-red-50 text-xs dark:bg-red-950' : ''}`}
-        title="删除"
-        onClick={remove}
-      >
-        {confirmDelete ? '确认删除' : <TrashIcon width={14} height={14} />}
-      </button>
-    </div>
-  )
-
   if (compact) {
-    const tooltip = [b.title, b.url, visits !== undefined ? `访问 ${visits} 次` : ''].filter(Boolean).join('\n')
     return (
-      <li {...rowProps} className={`group hover-row flex items-center gap-2.5 rounded-md px-2 py-0.5 ${rowClass}`}>
+      <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}>
         <Favicon url={b.url} stored={b.favicon} size={16} />
-        <button className="flex min-w-0 flex-1 items-center self-stretch text-left" onClick={open} onAuxClick={open} title={tooltip}>
-          <span className="min-w-0 truncate text-sm leading-none">
+        <button
+          className="flex min-w-0 flex-1 items-center self-stretch text-left"
+          onClick={open}
+          onAuxClick={open}
+          onKeyDown={openMenuFromKeyboard}
+          title={[b.title, b.url, visits !== undefined ? `访问 ${visits} 次` : ''].filter(Boolean).join('\n')}
+        >
+          <span className="min-w-0 truncate text-sm leading-normal">
             <Highlight text={b.title || b.url} query={query} />
           </span>
         </button>
-        {actions}
+        {editing && <BookmarkEditor bookmark={b} allTags={allTags} onDone={onDone} />}
       </li>
     )
   }
 
   return (
-    <li {...rowProps} className={`group hover-row flex items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
-      <Favicon url={b.url} stored={b.favicon} />
+    <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
+      {/* Same height as the title line (`text-sm` / `leading-normal`), so the icon centers on the glyphs instead of the top of the line box. */}
+      <div className="flex h-[calc(0.875rem*1.5)] shrink-0 items-center">
+        <Favicon url={b.url} stored={b.favicon} />
+      </div>
       <div className="min-w-0 flex-1">
-        <button className="block w-full text-left" onClick={open} onAuxClick={open} title={b.url}>
-          <div className="truncate text-sm leading-none font-medium">
+        <button className="block w-full text-left" onClick={open} onAuxClick={open} onKeyDown={openMenuFromKeyboard} title={b.url}>
+          <div className="truncate text-sm leading-normal font-medium">
             <Highlight text={b.title || b.url} query={query} />
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-charcoal/50 dark:text-zinc-400">
@@ -117,38 +110,7 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
           </div>
         )}
       </div>
-      {actions}
-    </li>
-  )
-}
-
-function Editor({ bookmark: b, allTags, onDone }: { bookmark: Bookmark; allTags: string[]; onDone(): void }) {
-  const [title, setTitle] = useState(b.title)
-  const [url, setUrl] = useState(b.url)
-  const [tags, setTags] = useState(b.tags)
-
-  const save = () => {
-    const patch: UpdatePayload = {}
-    if (title.trim() !== b.title) patch.title = title
-    if (url.trim() && url.trim() !== b.url) patch.url = url
-    if (tags.join('\u0000') !== b.tags.join('\u0000')) patch.tags = tags
-    if (Object.keys(patch).length) void send({ type: 'update', id: b.id, patch })
-    onDone()
-  }
-
-  return (
-    <li className="my-1 space-y-2 rounded-lg border border-mint bg-mint/15 p-3 dark:border-mint/30 dark:bg-mint/5">
-      <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="标题" onKeyDown={(e) => e.key === 'Enter' && save()} />
-      <input className="input text-xs" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="链接" />
-      <TagInput value={tags} onChange={setTags} suggestions={allTags} autoFocus />
-      <div className="flex justify-end gap-2">
-        <button className="btn-ghost" onClick={onDone}>
-          取消
-        </button>
-        <button className="btn-primary" onClick={save}>
-          保存
-        </button>
-      </div>
+      {editing && <BookmarkEditor bookmark={b} allTags={allTags} onDone={onDone} />}
     </li>
   )
 }

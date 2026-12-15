@@ -1,4 +1,5 @@
 import { useState, type KeyboardEvent } from 'react'
+import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { normalizeTags } from '../lib/tags'
 
 interface Props {
@@ -34,33 +35,44 @@ export function TagInput({ value, onChange, suggestions = [], autoFocus }: Props
     : []
 
   return (
-    <div className="relative">
-      <div className="input flex flex-wrap items-center gap-1 py-1.5">
-        {value.map((t) => (
-          <span key={t} className="inline-flex items-center gap-1 rounded-md bg-mint/40 px-1.5 py-0.5 text-xs text-forest dark:bg-mint/15 dark:text-mint">
-            {t}
-            <button type="button" className="opacity-60 hover:opacity-100" onClick={() => onChange(value.filter((x) => x !== t))} aria-label={`移除 ${t}`}>
-              ×
-            </button>
-          </span>
-        ))}
-        <input
-          className="min-w-16 flex-1 bg-transparent text-sm outline-none"
-          value={draft}
-          autoFocus={autoFocus}
-          placeholder={value.length ? '' : '添加标签，回车确认'}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          onBlur={() => draft && commit()}
-        />
-      </div>
-      {matches.length > 0 && (
-        <ul className="absolute z-10 mt-1 w-full overflow-hidden rounded-lg border border-zinc-200 bg-white text-sm shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
+    <Popover open={matches.length > 0}>
+      <PopoverAnchor asChild>
+        <div className="input flex flex-wrap items-center gap-1 py-1.5">
+          {value.map((t) => (
+            <span key={t} className="inline-flex items-center gap-1 rounded-md bg-mint/40 px-1.5 py-0.5 text-xs text-forest dark:bg-mint/15 dark:text-mint">
+              {t}
+              <button type="button" className="opacity-60 hover:opacity-100" onClick={() => onChange(value.filter((x) => x !== t))} aria-label={`移除 ${t}`}>
+                ×
+              </button>
+            </span>
+          ))}
+          <input
+            className="min-w-16 flex-1 bg-transparent text-sm outline-none"
+            value={draft}
+            autoFocus={autoFocus}
+            placeholder={value.length ? '' : '添加标签，回车确认'}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKeyDown}
+            onBlur={() => draft && commit()}
+          />
+        </div>
+      </PopoverAnchor>
+      {/* Portaled so the editor panel's own scroll doesn't clip the list. */}
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        collisionPadding={8}
+        data-tag-suggestions=""
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        className="w-(--radix-popover-trigger-width) overflow-hidden p-0"
+      >
+        <ul className="text-sm">
           {matches.map((m) => (
             <li key={m}>
               <button
                 type="button"
-                className="w-full px-3 py-1.5 text-left hover:bg-zinc-100 dark:hover:bg-zinc-700"
+                className="w-full px-3 py-1.5 text-left hover:bg-accent"
                 onMouseDown={(e) => {
                   e.preventDefault()
                   onChange(normalizeTags([...value, m]))
@@ -72,7 +84,7 @@ export function TagInput({ value, onChange, suggestions = [], autoFocus }: Props
             </li>
           ))}
         </ul>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   )
 }

@@ -1,5 +1,7 @@
 import type { ImportItem, ImportResponse, Op, OpsResponse, PullResponse, Settings, TagMeta } from './types'
 
+type ServerSettings = Pick<Settings, 'serverUrl' | 'token'>
+
 /** status 0 means the request never got an HTTP response (offline, DNS, timeout...). */
 export class ApiError extends Error {
   readonly status: number
@@ -17,7 +19,7 @@ export class ApiError extends Error {
 
 const TIMEOUT_MS = 20_000
 
-async function request<T>(settings: Settings, method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(settings: ServerSettings, method: string, path: string, body?: unknown): Promise<T> {
   let res: Response
   try {
     res = await fetch(settings.serverUrl + path, {
@@ -46,9 +48,9 @@ async function request<T>(settings: Settings, method: string, path: string, body
 }
 
 export const api = {
-  postOps: (s: Settings, ops: Op[]) => request<OpsResponse>(s, 'POST', '/api/v1/ops', { ops }),
-  pull: (s: Settings, since: number) => request<PullResponse>(s, 'GET', `/api/v1/bookmarks?since=${since}`),
-  import: (s: Settings, bookmarks: ImportItem[], tags: TagMeta[] = []) =>
+  postOps: (s: ServerSettings, ops: Op[]) => request<OpsResponse>(s, 'POST', '/api/v1/ops', { ops }),
+  pull: (s: ServerSettings, since: number) => request<PullResponse>(s, 'GET', `/api/v1/bookmarks?since=${since}`),
+  import: (s: ServerSettings, bookmarks: ImportItem[], tags: TagMeta[] = []) =>
     request<ImportResponse>(s, 'POST', '/api/v1/import', { bookmarks, tags }),
-  tags: (s: Settings) => request<{ tags: { name: string; count: number }[] }>(s, 'GET', '/api/v1/tags'),
+  tags: (s: ServerSettings) => request<{ tags: { name: string; count: number }[] }>(s, 'GET', '/api/v1/tags'),
 }

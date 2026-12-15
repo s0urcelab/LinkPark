@@ -41,6 +41,8 @@ export function hasTag(b: { tags: string[] }, key: string): boolean {
 export interface TagInfo {
   name: string
   key: string
+  /** What the user sees. The default group uses its custom label, or "未分类". */
+  label: string
   count: number
   rank: string
   pinned: boolean
@@ -74,11 +76,11 @@ export function buildTagList(bookmarks: { tags: string[] }[], meta: Record<strin
       const key = tagKey(name)
       const t = byKey.get(key)
       if (t) t.count++
-      else byKey.set(key, { name, key, count: 1, ...metaFor(meta, key), virtual: false })
+      else byKey.set(key, { name, key, label: name, count: 1, ...metaFor(meta, key), virtual: false })
     }
   }
   const list = [...byKey.values()]
-  if (untagged) list.push({ name: UNTAGGED, key: UNTAGGED, count: untagged, ...metaFor(meta, UNTAGGED), virtual: true })
+  if (untagged) list.push({ name: UNTAGGED, key: UNTAGGED, label: meta[UNTAGGED]?.label || UNTAGGED_LABEL, count: untagged, ...metaFor(meta, UNTAGGED), virtual: true })
   return list.sort(compareTags)
 }
 

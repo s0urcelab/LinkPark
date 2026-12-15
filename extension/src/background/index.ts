@@ -1,9 +1,13 @@
 import { api } from '../lib/api'
+import { libraryTagNames } from '../lib/autotag'
+import { tagKey, UNTAGGED, UNTAGGED_LABEL } from '../lib/tags'
+import { suggestBookmarkTags } from '../lib/geminiTags'
 import { chunkImport, rankImport, type ImportPlan } from '../lib/importer'
 import type { AddResult, Message, Reply, StashResult } from '../lib/messages'
-import { buildState, findByUrl, makeCreateOp, makeDeleteOp, makeStashCreateOp, makeUpdateOp, rankForTags } from '../lib/ops'
+import { omniboxResult } from '../lib/omnibox'
+import { buildState, countVisits, findByUrl, makeCreateOp, makeDeleteOp, makeStashCreateOp, makeUpdateOp, rankForTags, type SortKey } from '../lib/ops'
 import { stashItemsFromTabs, TABS_PERMISSION } from '../lib/stash'
-import { getItem, isConfigured, patchItem, setItem } from '../lib/storage'
+import { getItem, isAiConfigured, isConfigured, patchItem, setItem } from '../lib/storage'
 import { createSyncEngine } from '../lib/sync'
 import { describeSync, type SyncTone } from '../lib/syncStatus'
 import type { UpdatePayload } from '../lib/types'
@@ -20,6 +24,8 @@ const IMPORT_CHUNK = 1000
 const IMPORT_CHUNK_BYTES = 8 << 20
 
 let retryTimer: ReturnType<typeof setTimeout> | undefined
+let omniboxSeq = 0
+let visitCache: { at: number; counts: Map<string, number> } | undefined
 
 const engine = createSyncEngine({
   get: getItem,
@@ -105,9 +111,13 @@ async function addBookmark(input: { url: string; title: string; favicon?: string
   const existing = findByUrl(bookmarks, url)
   if (existing) return { status: 'exists', id: existing.id }
 
-  const op = makeCreateOp({ ...input, url, title: input.title || url, rank: rankForTags(bookmarks, input.tags ?? []) })
+  const title = input.title.trim() || url
+  const op = makeCreateOp({ ...input, url, title, rank: rankForTags(bookmarks, input.tags ?? []) })
   await engine.enqueue(op)
   syncSoon()
+  await flash('+', '#16a34a')
+  // Callers that already chose tags (or a later edit) are left alone; see autotagNewBookmark.
+  if (!input.tags?.length) void autotagNewBookmark(op.id, { url, title })
   return { status: 'added', id: op.id }
 }
 
@@ -122,6 +132,31 @@ async function updateBookmark(id: string, patch: UpdatePayload): Promise<void> {
   }
   await engine.enqueue(makeUpdateOp(id, patch))
   syncSoon()
+}
+
+/**
+ * Tags a bookmark just created without tags. Runs after the save, and does not
+ * write if the bookmark already has tags by the time the model answers.
+ */
+async function autotagNewBookmark(id: string, page: { url: string; title: string }): Promise<void> {
+  try {
+    const settings = await getItem('settings')
+    if (!isAiConfigured(settings)) return
+    const view = buildState(await getItem('cache'), await getItem('outbox'))
+    const library = libraryTagNames(view.bookmarks, view.tags)
+    const reserved = new Set([tagKey(UNTAGGED_LABEL)])
+    const custom = view.tags[UNTAGGED]?.label
+    if (custom) reserved.add(tagKey(custom))
+    const tags = (
+      await suggestBookmarkTags({ base: settings.aiUrl, key: settings.aiKey, title: page.title, url: page.url, library })
+    ).filter((t) => !reserved.has(tagKey(t)))
+    if (!tags.length) return
+    const current = buildState(await getItem('cache'), await getItem('outbox')).bookmarks.find((b) => b.id === id)
+    if (!current || current.tags.length > 0) return
+    await updateBookmark(id, { tags })
+  } catch (e) {
+    console.warn('自动打标签失败', e instanceof Error ? e.message : e)
+  }
 }
 
 async function stashWindow(windowId: number): Promise<StashResult> {
@@ -240,11 +275,79 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const title = tab?.title || url
   try {
     const res = await addBookmark({ url, title, favicon: tab?.favIconUrl })
-    if (res.status === 'added') await flash('+', '#16a34a')
-    else if (res.status === 'exists') await flash('=', '#6b7280')
+    if (res.status === 'exists') await flash('=', '#6b7280')
   } catch {
     await flash('×', '#dc2626')
   }
+})
+
+// ---------- omnibox (keyword "lp") ----------
+
+const HISTORY_PERMISSION: chrome.permissions.Permissions = { permissions: ['history'] }
+const VISIT_CACHE_MS = 60_000
+
+/** Visit counts only when that sort is selected. Asking for history here would leave keyword mode. */
+async function visitCounts(sort: SortKey): Promise<Map<string, number> | undefined> {
+  if (sort !== 'visits') return undefined
+  try {
+    if (!(await chrome.permissions.contains(HISTORY_PERMISSION))) return undefined
+    if (visitCache && Date.now() - visitCache.at < VISIT_CACHE_MS) return visitCache.counts
+    const counts = countVisits(await chrome.history.search({ text: '', startTime: 0, maxResults: 100_000 }))
+    visitCache = { at: Date.now(), counts }
+    return counts
+  } catch {
+    return undefined
+  }
+}
+
+/** Later keystrokes supersede an in-flight suggestion. `suggest` is absent before the first change. */
+function showOmnibox(text: string, suggest?: (rows: chrome.omnibox.SuggestResult[]) => void): void {
+  const mine = ++omniboxSeq
+  void (async () => {
+    try {
+      const [cache, outbox, prefs] = await Promise.all([getItem('cache'), getItem('outbox'), getItem('prefs')])
+      const visits = await visitCounts(prefs.sort)
+      if (mine !== omniboxSeq) return
+      const result = omniboxResult(buildState(cache, outbox).bookmarks, text, prefs.sort, visits)
+      await chrome.omnibox.setDefaultSuggestion({ description: result.defaultDescription })
+      if (mine !== omniboxSeq || !suggest) return
+      suggest(result.suggestions)
+    } catch {
+      if (mine !== omniboxSeq) return
+      await chrome.omnibox.setDefaultSuggestion({ description: '暂时无法搜索书签' }).catch(() => undefined)
+      suggest?.([])
+    }
+  })()
+}
+
+async function openFromOmnibox(text: string, disposition: `${chrome.omnibox.OnInputEnteredDisposition}`): Promise<void> {
+  const [cache, outbox, prefs] = await Promise.all([getItem('cache'), getItem('outbox'), getItem('prefs')])
+  const bookmarks = buildState(cache, outbox).bookmarks
+  const typed = text.trim()
+  // A chosen row submits its URL. The highlighted default row submits the query and opens the first hit.
+  const exact = bookmarks.find((b) => b.url.trim() === typed)?.url.trim()
+  const url = exact ?? omniboxResult(bookmarks, typed, prefs.sort, await visitCounts(prefs.sort)).enterUrl
+  if (!url) return
+  if (disposition === 'currentTab') {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+    if (tab?.id !== undefined) await chrome.tabs.update(tab.id, { url })
+    else await chrome.tabs.create({ url })
+  } else {
+    await chrome.tabs.create({ url, active: disposition === 'newForegroundTab' })
+  }
+}
+
+chrome.omnibox.onInputStarted.addListener(() => {
+  void chrome.omnibox.setDefaultSuggestion({ description: '搜索书签标题、链接或标签' })
+  showOmnibox('')
+})
+
+chrome.omnibox.onInputChanged.addListener((text, suggest) => showOmnibox(text, suggest))
+
+chrome.omnibox.onInputEntered.addListener((text, disposition) => void openFromOmnibox(text, disposition))
+
+chrome.omnibox.onInputCancelled.addListener(() => {
+  omniboxSeq++
 })
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -288,7 +391,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if ('settings' in changes) void updateBadge()
   if ('icon' in changes) void getItem('icon').then((icon) => applyToolbarIcon(icon.dataUrl))
 })
-
 self.addEventListener('online', () => void engine.sync())
 
 void (async () => {

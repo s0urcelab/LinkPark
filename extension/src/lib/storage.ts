@@ -42,7 +42,7 @@ export type StorageKey = keyof StorageSchema
 export const defaults: StorageSchema = {
   prefs: { sort: 'default', compact: false },
   popupState: { tab: 'all', queries: { all: '', stash: '' }, tags: [], scrollTop: 0, stashOpen: [] },
-  settings: { serverUrl: '', token: '' },
+  settings: { serverUrl: '', token: '', aiUrl: '', aiKey: '' },
   cache: { version: 0, bookmarks: {}, stashes: {}, tags: {} },
   outbox: [],
   failed: [],
@@ -72,6 +72,11 @@ export async function patchItem<K extends StorageKey>(key: K, patch: Partial<Sto
 
 export function isConfigured(s: Settings): boolean {
   return s.serverUrl.trim() !== '' && s.token.trim() !== ''
+}
+
+/** Automatic tagging runs only when the user has supplied both an API address and a key. */
+export function isAiConfigured(s: Settings): boolean {
+  return s.aiUrl.trim() !== '' && s.aiKey.trim() !== ''
 }
 
 export function normalizeServerUrl(url: string): string {

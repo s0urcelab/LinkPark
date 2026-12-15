@@ -3,11 +3,12 @@ package main
 import (
 	"context"
 	"errors"
-	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -42,10 +43,11 @@ func healthcheck() int {
 }
 
 func main() {
+	// Exit before any logging or the banner. The image HEALTHCHECK runs this every few seconds.
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	log := newLogger(os.Stdout)
 
 	token := os.Getenv("LINKPARK_TOKEN")
 	if len(token) < 16 {
@@ -69,6 +71,37 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           api.New(st, token, log),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		log.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Error("shutdown", "err", err)
+		}
+	}()
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Error("listen", "err", err)
+		os.Exit(1)
+	}
+	printBanner(os.Stdout, consoleColor(os.Stdout), bannerRows(addr, dbPath))
+	log.Info("ready",
+		"version", blank(version, "dev"),
+		"commit", blank(commit, "none"),
+		"built", blank(built, "unknown"),
+		"go", runtime.Version(),
+		"addr", addr,
+		"db", dbPath,
+	)
 	go func() {
 		t := time.NewTicker(24 * time.Hour)
 		defer t.Stop()
@@ -83,24 +116,9 @@ func main() {
 			}
 		}
 	}()
-
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           api.New(st, token, log),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      60 * time.Second,
-	}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		srv.Shutdown(shutdownCtx)
-	}()
-
-	log.Info("linkpark listening", "addr", addr, "db", dbPath)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("listen", "err", err)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Error("serve", "err", err)
 		os.Exit(1)
 	}
+	log.Info("stopped")
 }

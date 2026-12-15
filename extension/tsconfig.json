@@ -14,7 +14,10 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "types": ["chrome", "vite/client"]
+    "types": ["chrome", "vite/client", "node"],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
   "include": ["src", "manifest.config.ts", "vite.config.ts"]
 }

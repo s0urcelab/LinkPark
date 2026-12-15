@@ -29,8 +29,8 @@ function ToggleButton({ expanded, hidden, onClick }: { expanded: boolean; hidden
 
 function Chip({ tag, onClick }: { tag: TagInfo; onClick(): void }) {
   return (
-    <button className={`${idle} ${tag.virtual ? 'italic' : ''}`} onClick={onClick} title={`${tagLabel(tag.name)}（${tag.count}）`}>
-      <span className="max-w-32 truncate">{tagLabel(tag.name)}</span>
+    <button className={`${idle} ${tag.virtual ? 'italic' : ''}`} onClick={onClick} title={`${tag.label}（${tag.count}）`}>
+      <span className="max-w-32 truncate">{tag.label}</span>
     </button>
   )
 }
@@ -79,7 +79,7 @@ export function TagBar({ tags, related, selected, onChange }: Props) {
     <div className="flex max-h-36 flex-wrap items-center gap-1.5 overflow-y-auto">
       {selected.map((name) => (
         <button key={tagKey(name)} className={active} onClick={() => onChange(selected.filter((s) => s !== name))} title="取消选择">
-          <span className="max-w-32 truncate">{tagLabel(name)}</span>
+          <span className="max-w-32 truncate">{tags.find((t) => t.key === tagKey(name))?.label ?? tagLabel(name)}</span>
           <XIcon width={10} height={10} />
         </button>
       ))}

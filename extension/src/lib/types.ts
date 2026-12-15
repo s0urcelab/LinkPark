@@ -14,13 +14,15 @@ export interface Bookmark {
 
 /**
  * Order and pin state of a tag. The name is matched case-insensitively; the empty name
- * is the virtual "未分类" tag holding every bookmark without tags.
+ * is the default group holding every bookmark without tags.
  */
 export interface TagMeta {
   name: string
   /** Empty means unranked: sorted after every ranked tag. */
   rank: string
   pinned: boolean
+  /** Display name of the default group. Empty means "未分类". Real tags leave it empty. */
+  label?: string
 }
 
 export interface StashItem {
@@ -59,7 +61,10 @@ export interface UpdatePayload {
   rank?: string
 }
 
-/** `name` renames the tag everywhere, merging into an existing tag of that name. */
+/**
+ * `name` renames the tag everywhere, merging into an existing tag of that name.
+ * On the default group it only changes `label`.
+ */
 export interface TagUpdatePayload {
   name?: string
   rank?: string
@@ -130,6 +135,10 @@ export interface Cache {
 export interface Settings {
   serverUrl: string
   token: string
+  /** Gemini-compatible API root. Empty disables automatic tagging. */
+  aiUrl: string
+  /** API key for `aiUrl`. Empty disables automatic tagging. */
+  aiKey: string
 }
 
 export interface FailedBatch {

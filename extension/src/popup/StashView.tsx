@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Favicon } from '../components/Favicon'
 import { Highlight } from '../components/Highlight'
 import { ArchiveIcon, ChevronRightIcon, EditIcon, ExternalLinkIcon, StarIcon, TrashIcon, XIcon } from '../components/icons'
@@ -97,6 +98,13 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
 }) {
   const [renaming, setRenaming] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [menuFor, setMenuFor] = useState<number | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  /**
+   * Item index the pointer is over. Synced during `contextmenu` in a ref because Radix
+   * opens the menu synchronously from that same event, before React re-renders.
+   */
+  const menuForRef = useRef<number | null>(null)
 
   useEffect(() => {
     if (!confirmDelete) return
@@ -118,7 +126,21 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
 
   const removeItem = (index: number) => {
     const items = s.items.filter((_, i) => i !== index)
+    // An empty group is deleted rather than left behind with no pages.
     void send({ type: 'ops', ops: [items.length ? makeStashUpdateOp(s.id, { items }) : makeDeleteOp(s.id, 'stash')] })
+  }
+
+  const bookmarkItem = async (index: number) => {
+    const item = s.items[index]
+    if (!item) return
+    try {
+      const res = await send({ type: 'add', url: item.url, title: item.title })
+      if (res.status === 'unconfigured') return
+      removeItem(index)
+      notify(res.status === 'exists' ? '该页面已收藏' : '已收藏')
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e))
+    }
   }
 
   const rename = (raw: string) => {
@@ -157,7 +179,7 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
               title={onToggle ? (open ? '收起' : '展开') : undefined}
             >
               <ChevronRightIcon width={14} height={14} className={`shrink-0 text-charcoal/40 transition dark:text-zinc-500 ${open ? 'rotate-90' : ''}`} />
-              <span className="truncate text-sm leading-none font-medium text-forest dark:text-zinc-100">
+              <span className="truncate text-sm leading-normal font-medium text-forest dark:text-zinc-100">
                 <Highlight text={stashLabel(s)} query={query} />
               </span>
               <span className="shrink-0 text-xs leading-none text-charcoal/45 dark:text-zinc-500">{partial ? `${hits.length}/${s.items.length}` : s.items.length}</span>
@@ -184,54 +206,96 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
         </button>
       </div>
       {open && (
-        <ul className="px-1 py-1">
-          {hits.map((i) => {
-            const it = s.items[i]
-            return <StashRow key={`${i}-${it.url}`} item={it} query={query} saved={saved.has(it.url)} onRemove={() => removeItem(i)} notify={notify} />
-          })}
-        </ul>
+        <ContextMenu
+          open={menuOpen}
+          onOpenChange={(next) => {
+            if (next && menuForRef.current === null) return
+            setMenuOpen(next)
+            if (!next) setMenuFor(null)
+          }}
+        >
+          <ContextMenuTrigger asChild>
+            <ul
+              className="px-1 py-1"
+              onContextMenu={(e) => {
+                const row = (e.target as HTMLElement).closest<HTMLElement>('[data-stash-index]')
+                const raw = row?.dataset.stashIndex
+                const index = raw === undefined ? null : Number(raw)
+                menuForRef.current = index !== null && Number.isInteger(index) ? index : null
+                setMenuFor(menuForRef.current)
+              }}
+            >
+              {hits.map((i) => {
+                const it = s.items[i]
+                return <StashRow key={`${i}-${it.url}`} item={it} index={i} query={query} />
+              })}
+            </ul>
+          </ContextMenuTrigger>
+          <StashItemMenu
+            item={menuFor !== null ? s.items[menuFor] : undefined}
+            saved={menuFor !== null && saved.has(s.items[menuFor]?.url ?? '')}
+            onBookmark={() => {
+              // Read the ref: closing the menu clears `menuFor` before this runs.
+              const index = menuForRef.current
+              const item = index !== null ? s.items[index] : undefined
+              if (index !== null && item && !saved.has(item.url)) void bookmarkItem(index)
+            }}
+            onRemove={() => {
+              const index = menuForRef.current
+              if (index !== null) removeItem(index)
+            }}
+          />
+        </ContextMenu>
       )}
     </li>
   )
 }
 
-function StashRow({ item, query, saved, onRemove, notify }: { item: StashItem; query: string; saved: boolean; onRemove(): void; notify(msg: string): void }) {
+function StashItemMenu({ item, saved, onBookmark, onRemove }: { item?: StashItem; saved: boolean; onBookmark(): void; onRemove(): void }) {
+  return (
+    <ContextMenuContent className="w-36">
+      <ContextMenuItem disabled={!item || saved} onSelect={onBookmark}>
+        <StarIcon className={saved ? 'text-amber-500' : undefined} fill={saved ? 'currentColor' : 'none'} />
+        {saved ? '已收藏' : '收藏'}
+      </ContextMenuItem>
+      <ContextMenuItem disabled={!item} onSelect={onRemove}>
+        <XIcon />
+        移除
+      </ContextMenuItem>
+    </ContextMenuContent>
+  )
+}
+
+function StashRow({ item, index, query }: { item: StashItem; index: number; query: string }) {
   const open = (e: MouseEvent) => {
+    // `auxclick` also fires for the right button, which belongs to the context menu.
+    if (e.button !== 0 && e.button !== 1) return
     const background = e.ctrlKey || e.metaKey || e.button === 1
     void chrome.tabs.create({ url: item.url, active: !background })
     if (!background) window.close()
   }
 
-  const bookmark = async () => {
-    try {
-      const res = await send({ type: 'add', url: item.url, title: item.title })
-      notify(res.status === 'exists' ? '该页面已收藏' : '已收藏')
-    } catch (e) {
-      notify((e as Error).message)
-    }
+  const openMenuFromKeyboard = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+    e.preventDefault()
+    const r = e.currentTarget.getBoundingClientRect()
+    e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 24, clientY: r.top + r.height / 2 }))
   }
 
   return (
-    <li className="group hover-row flex items-center gap-2.5 rounded-md px-2 py-0.5">
+    <li data-stash-index={index} className="hover-row flex items-center gap-2.5 rounded-md px-2 py-1.5">
       <Favicon url={item.url} size={16} />
-      <button className="flex min-w-0 flex-1 items-center self-stretch text-left" onClick={open} onAuxClick={open} title={`${item.title}\n${item.url}`}>
-        <span className="min-w-0 truncate text-sm leading-none">
+      <button
+        className="flex min-w-0 flex-1 items-center self-stretch text-left"
+        onClick={open}
+        onAuxClick={open}
+        onKeyDown={openMenuFromKeyboard}
+        title={`${item.title}\n${item.url}`}
+      >
+        <span className="min-w-0 truncate text-sm leading-normal">
           <Highlight text={item.title || item.url} query={query} />
         </span>
       </button>
-      <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
-        <button
-          className={`btn-ghost p-1 ${saved ? 'text-amber-500' : ''}`}
-          title={saved ? '已收藏' : '收藏为书签'}
-          disabled={saved}
-          onClick={() => void bookmark()}
-        >
-          <StarIcon width={14} height={14} fill={saved ? 'currentColor' : 'none'} />
-        </button>
-        <button className="btn-ghost p-1" title="从暂存区移除" onClick={onRemove}>
-          <XIcon width={14} height={14} />
-        </button>
-      </div>
     </li>
   )
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/linkpark/server/internal/store"
@@ -102,6 +103,59 @@ func TestOpsAndPull(t *testing.T) {
 	}})
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid op should be 422: %d %v", code, body)
+	}
+}
+
+func TestAccessLog(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	var buf bytes.Buffer
+	ts := httptest.NewServer(New(st, testToken, slog.New(slog.NewTextHandler(&buf, nil))))
+	t.Cleanup(ts.Close)
+
+	if code, _ := do(t, ts, "GET", "/healthz", "", nil); code != http.StatusOK {
+		t.Fatalf("healthz: %d", code)
+	}
+	if code, _ := do(t, ts, "OPTIONS", "/api/v1/ops", "", nil); code != http.StatusNoContent {
+		t.Fatalf("preflight: %d", code)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("health and preflight should be quiet: %s", buf.String())
+	}
+
+	if code, _ := do(t, ts, "GET", "/api/v1/tags", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("no token: %d", code)
+	}
+	if !strings.Contains(buf.String(), "level=WARN") || !strings.Contains(buf.String(), `msg="GET /api/v1/tags"`) || !strings.Contains(buf.String(), "status=401") {
+		t.Fatalf("unauthorized log: %s", buf.String())
+	}
+
+	buf.Reset()
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/bookmarks?since=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pull: %d", resp.StatusCode)
+	}
+	line := buf.String()
+	for _, part := range []string{"level=INFO", `msg="GET /api/v1/bookmarks?since=0"`, "status=200", "remote=", "forwarded=203.0.113.9"} {
+		if !strings.Contains(line, part) {
+			t.Fatalf("access log missing %q: %s", part, line)
+		}
+	}
+	if strings.Contains(line, "10.0.0.1") {
+		t.Fatalf("logged more than the first forwarded hop: %s", line)
 	}
 }
 

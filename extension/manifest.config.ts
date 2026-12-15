@@ -20,6 +20,9 @@ export default defineManifest({
       32: 'icons/icon-32.png',
     },
   },
+  omnibox: {
+    keyword: 'lp',
+  },
   options_page: 'src/options/index.html',
   background: {
     service_worker: 'src/background/index.ts',

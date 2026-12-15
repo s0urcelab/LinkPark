@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { CheckIcon, ChevronDownIcon, SortIcon } from '../components/icons'
+import { ChevronDownIcon, SortIcon } from '../components/icons'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { SortKey } from '../lib/ops'
 
 const OPTIONS: { key: SortKey; label: string; hint?: string }[] = [
@@ -10,64 +10,32 @@ const OPTIONS: { key: SortKey; label: string; hint?: string }[] = [
 ]
 
 export function SortMenu({ value, onChange }: { value: SortKey; onChange(key: SortKey): void }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
-    document.addEventListener('pointerdown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('pointerdown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
   const current = OPTIONS.find((o) => o.key === value) ?? OPTIONS[0]
 
   return (
-    <div ref={ref} className="relative">
-      <button
-        className={`tool-btn ${open ? 'bg-sage text-charcoal dark:bg-zinc-800 dark:text-zinc-200' : ''}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        title="排序方式"
-        onClick={() => setOpen(!open)}
-      >
-        <SortIcon width={13} height={13} />
-        {current.label}
-        <ChevronDownIcon width={12} height={12} />
-      </button>
-      {open && (
-        <div
-          role="menu"
-          className="absolute top-full right-0 z-20 mt-1 w-44 rounded-lg border border-sage bg-white p-1 shadow-lg shadow-forest/10 dark:border-zinc-700 dark:bg-zinc-800 dark:shadow-black/30"
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          className="tool-btn data-[state=open]:bg-sage data-[state=open]:text-charcoal dark:data-[state=open]:bg-zinc-800 dark:data-[state=open]:text-zinc-200"
+          title="排序方式"
         >
-          {OPTIONS.map((o) => {
-            const active = o.key === value
-            return (
-              <button
-                key={o.key}
-                role="menuitemradio"
-                aria-checked={active}
-                className={`flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-sage/70 dark:hover:bg-zinc-700 ${active ? 'bg-mint/30 dark:bg-mint/10' : ''}`}
-                onClick={() => {
-                  setOpen(false)
-                  if (!active) onChange(o.key)
-                }}
-              >
-                <span className="mt-px w-3.5 shrink-0 text-forest dark:text-mint">{active && <CheckIcon width={13} height={13} />}</span>
-                <span>
-                  <span className={`block ${active ? 'font-medium' : ''}`}>{o.label}</span>
-                  {o.hint && <span className="block text-[10px] text-charcoal/50 dark:text-zinc-400">{o.hint}</span>}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </div>
+          <SortIcon width={13} height={13} />
+          {current.label}
+          <ChevronDownIcon width={12} height={12} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" collisionPadding={8} className="w-44">
+        <DropdownMenuRadioGroup value={value} onValueChange={(key) => onChange(key as SortKey)}>
+          {OPTIONS.map((o) => (
+            <DropdownMenuRadioItem key={o.key} value={o.key} className="group text-xs data-[state=checked]:bg-mint/30 dark:data-[state=checked]:bg-mint/10">
+              <span className="min-w-0">
+                <span className="block group-data-[state=checked]:font-medium">{o.label}</span>
+                {o.hint && <span className="mt-0.5 block text-[10px] text-charcoal/50 dark:text-zinc-400">{o.hint}</span>}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

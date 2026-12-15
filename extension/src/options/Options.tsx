@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { ImportPanel } from '../components/ImportPanel'
 import { RefreshIcon } from '../components/icons'
-import { SettingsForm } from '../components/SettingsForm'
+import { AiSettingsForm, SettingsForm } from '../components/SettingsForm'
 import { SyncIndicator } from '../components/SyncIndicator'
 import { useStorage } from '../components/useStorage'
 import { rasterizeIcon } from '../lib/icon'
@@ -64,6 +64,9 @@ export function Options() {
         <>
           <Section title="服务端">
             <SettingsForm />
+          </Section>
+          <Section title="自动打标签">
+            <AiSettingsForm />
           </Section>
           <IconSection />
           <SyncSection />
