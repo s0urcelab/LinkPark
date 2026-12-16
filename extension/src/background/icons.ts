@@ -52,7 +52,10 @@ export function createIconSync(engine: SyncEngine) {
     await parallel([...unique], async ([url, matches]) => {
       if (epoch !== generation) return
       const hash = await captureIcon(url, sources.get(url)).catch(() => undefined)
-      if (!hash) return
+      if (!hash) {
+        console.debug('暂存图标采集未取得可用图片')
+        return
+      }
       for (const { iconHash } of matches) {
         if (hash !== iconHash) found.push({ stash: true, url, hash, expected: iconHash || '' })
       }
@@ -152,29 +155,41 @@ export function createIconSync(engine: SyncEngine) {
     const local = new Set(await iconKeys())
     if (epoch !== generation) return
     const missing = [...keep].filter(h => !local.has(h))
-    const publishing = publish(settings, epoch).catch(() => undefined)
+    // Reuse exact matches on every sync without probing Chrome for each URL.
+    const available = new Map(links(cache).filter(i => i.iconHash).map(i => [i.url, i.iconHash]))
+    const known = new Set((await getItem('iconCandidates')).map(key))
+    const missingUrls = new Set(Object.values(cache.stashes ?? {}).flatMap(s =>
+      s.items.filter(i => !i.iconHash && !known.has(stashIconKey(i.url))).map(i => i.url)))
+    const direct: IconCandidate[] = []
+    for (const url of missingUrls) {
+      const hash = available.get(url)
+      if (!hash) continue
+      direct.push({ stash: true, url, hash, expected: '' })
+      missingUrls.delete(url)
+    }
+    await remember(direct, epoch, true)
+    const publishing = publish(settings, epoch).catch(() => console.warn('图标同步失败，将在下次同步时重试'))
     const downloads = parallel(missing, async hash => {
       if (epoch === generation) await download(settings, hash)
     })
     // Only probe local Chrome cache and embedded images, never fetch old remote URLs.
     const day = 86400000
-    const maintenance = Date.now() - (await getItem('iconMaintenance')).at > day
-    if (maintenance) {
-      const known = new Set((await getItem('iconCandidates')).map(key))
-      const legacy = bookmarks.filter(b => !b.iconHash && !known.has('bookmark:' + b.url))
+    const last = await getItem('iconMaintenance')
+    const maintenance = Date.now() - last.at > day
+    const backfill = maintenance || last.stashVersion !== 1
+    if (backfill) {
+      const legacy = maintenance ? bookmarks.filter(b => !b.iconHash && !known.has('bookmark:' + b.url)) : []
       const found: IconCandidate[] = []
       await parallel(legacy, async b => {
         if (epoch !== generation) return
         const hash = await captureIcon(b.url, usableFavicon(b.favicon)).catch(() => undefined)
         if (hash) found.push({ id: b.id, url: b.url, hash, expected: '' })
       })
-      const available = new Map(links(cache).filter(i => i.iconHash).map(i => [i.url, i.iconHash]))
       for (const c of found) available.set(c.url, c.hash)
-      const missingUrls = new Set(Object.values(cache.stashes ?? {}).flatMap(s =>
-        s.items.filter(i => !i.iconHash && !known.has(stashIconKey(i.url))).map(i => i.url)))
+      const legacyIcons = new Map(bookmarks.filter(b => b.favicon).map(b => [b.url, b.favicon]))
       await parallel([...missingUrls], async url => {
         if (epoch !== generation) return
-        const hash = available.get(url) || await captureIcon(url).catch(() => undefined)
+        const hash = available.get(url) || await captureIcon(url, usableFavicon(legacyIcons.get(url))).catch(() => undefined)
         if (hash) found.push({ stash: true, url, hash, expected: '' })
       })
       await remember(found, epoch, true)
@@ -189,7 +204,9 @@ export function createIconSync(engine: SyncEngine) {
         for (const item of op.payload.items ?? []) if (item.iconHash) keep.add(item.iconHash)
       }
       await pruneIcons(keep)
-      if (epoch === generation) await setItem('iconMaintenance', { at: Date.now() })
+    }
+    if (backfill && epoch === generation) {
+      await setItem('iconMaintenance', { at: maintenance ? Date.now() : last.at, stashVersion: 1 })
     }
   }
 

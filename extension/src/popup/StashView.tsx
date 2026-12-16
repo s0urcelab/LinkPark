@@ -7,6 +7,7 @@ import { ArchiveIcon, ChevronRightIcon, EditIcon, ExternalLinkIcon, StarIcon, Tr
 import { send } from '../lib/messages'
 import { makeDeleteOp, makeStashUpdateOp } from '../lib/ops'
 import { defaultStashName, filterStashes, MAX_STASH_ITEMS, stashLabel, TABS_PERMISSION } from '../lib/stash'
+import type { indexIcons } from '../lib/favicon'
 import { stashIconKey } from '../lib/storage'
 import type { Stash, StashItem } from '../lib/types'
 import { LinkMenu, linkButtonProps } from './LinkActions'
@@ -14,7 +15,7 @@ import { Toolbar } from './Toolbar'
 
 interface Props {
   stashes: Stash[]
-  stashIcons: Map<string, string>
+  stashIcons: ReturnType<typeof indexIcons> & { pending: Map<string, string> }
   query: string
   /** URLs that are already bookmarked. */
   saved: Set<string>
@@ -173,7 +174,7 @@ function StashCard({ stash: s, stashIcons, hits, query, saved, open, onToggle, n
   }
 
   // Pending images are display-only: reordering must not publish an unuploaded hash.
-  const iconFor = (item: StashItem) => stashIcons.get(stashIconKey(item.url, item.iconHash)) ?? item.iconHash
+  const iconFor = (item: StashItem) => item.iconHash || stashIcons.pending.get(stashIconKey(item.url, item.iconHash)) || stashIcons.exact.get(item.url)
 
   const bookmarkItem = async (index: number) => {
     const item = s.items[index]
@@ -281,6 +282,8 @@ function StashCard({ stash: s, stashIcons, hits, query, saved, open, onToggle, n
                     item={it}
                     notify={notify}
                     iconHash={iconFor(it)}
+                    stored={stashIcons.stored.get(it.url)}
+                    hostHash={stashIcons.hostHash(it.url)}
                     index={i}
                     query={query}
                     rowProps={drag.rowProps(s.id, i, it)}
@@ -317,10 +320,12 @@ function StashCard({ stash: s, stashIcons, hits, query, saved, open, onToggle, n
   )
 }
 
-function StashRow({ notify, item, iconHash, index, query, rowProps, rowClass }: {
+function StashRow({ notify, item, iconHash, stored, hostHash, index, query, rowProps, rowClass }: {
   notify(msg: string): void
   item: StashItem
   iconHash?: string
+  stored?: string
+  hostHash?: string
   index: number
   query: string
   rowProps: HTMLAttributes<HTMLElement>
@@ -332,7 +337,7 @@ function StashRow({ notify, item, iconHash, index, query, rowProps, rowClass }: 
       {...rowProps}
       className={`hover-row flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}
     >
-      <Favicon url={item.url} iconHash={iconHash} size={16} />
+      <Favicon url={item.url} stored={stored} iconHash={iconHash} hostHash={hostHash} size={16} />
       <button
         className="row-link flex min-w-0 flex-1 items-center self-stretch text-left"
         {...linkButtonProps(item.url, notify)}

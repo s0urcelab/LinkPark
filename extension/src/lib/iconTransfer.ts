@@ -24,6 +24,7 @@ export async function ensureUploaded(settings: Settings, hashes: string[]): Prom
         try {
           await api.uploadIcon(settings, hash, blob)
         } catch {
+          console.warn('图标上传失败，将在下次同步时重试')
           return // Keep this candidate for the next sync.
         }
       }
@@ -42,9 +43,12 @@ export function download(settings: Settings, hash: string): Promise<void> {
   const job = (async () => {
     if (await getIcon(hash)) return
     const blob = await api.downloadIcon(settings, hash)
-    if (blob.size > 16384 || await hashIcon(blob) !== hash) return
+    if (blob.size > 16384 || await hashIcon(blob) !== hash) {
+      console.warn('下载的图标未通过大小或哈希校验')
+      return
+    }
     await putIcon(hash, blob)
-  })().catch(() => undefined).finally(() => pending.delete(hash))
+  })().catch(() => console.warn('图标下载失败，将在下次同步时重试')).finally(() => pending.delete(hash))
   pending.set(hash, job)
   return job
 }

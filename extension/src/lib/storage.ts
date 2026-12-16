@@ -41,7 +41,7 @@ export function stashIconKey(url: string, expected = '') {
 
 export interface StorageSchema {
   iconCandidates: IconCandidate[]
-  iconMaintenance: { at: number }
+  iconMaintenance: { at: number; stashVersion?: number }
   prefs: Prefs
   popupState: PopupState
   settings: Settings

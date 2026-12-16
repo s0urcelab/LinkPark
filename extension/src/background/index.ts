@@ -456,7 +456,7 @@ void (async () => {
     await chrome.alarms.create(PERIODIC_ALARM, { periodInMinutes: 30 })
   }
   // Resume anything left over if the worker was restarted mid-retry.
-  if ((await getItem('outbox')).length > 0) void engine.sync()
+  if ((await getItem('outbox')).length > 0 || (await getItem('iconMaintenance')).stashVersion !== 1) void engine.sync()
   await applyToolbarIcon((await getItem('icon')).dataUrl)
   await updateBadge()
 })()

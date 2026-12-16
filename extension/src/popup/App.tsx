@@ -13,6 +13,7 @@ import { buildTagList, relatedTags, tagKey } from '../lib/tags'
 import { BookmarkItem } from './BookmarkItem'
 import { BookmarkMenu } from './BookmarkMenu'
 import { SortMenu } from './SortMenu'
+import { indexIcons } from '../lib/favicon'
 import { stashIconKey } from '../lib/storage'
 import { StashView } from './StashView'
 import { tagToken } from '../lib/search'
@@ -86,7 +87,13 @@ export function App() {
       return c && (!c.id || c.id === b.id) && (b.iconHash || '') === c.expected ? { ...b, iconHash: c.hash } : b
     })
   }, [state.bookmarks, candidates])
-  const stashIcons = useMemo(() => new Map(candidates?.filter(c => c.stash).map(c => [stashIconKey(c.url, c.expected), c.hash])), [candidates])
+  const stashIcons = useMemo(() => {
+    const pending = new Map(candidates?.filter(c => c.stash).map(c => [stashIconKey(c.url, c.expected), c.hash]))
+    const items = state.stashes.flatMap(s => s.items.map(item => ({
+      url: item.url, iconHash: item.iconHash || pending.get(stashIconKey(item.url, item.iconHash)),
+    })))
+    return { ...indexIcons([...view, ...items]), pending }
+  }, [view, state.stashes, candidates])
   const tags = useMemo(() => buildTagList(view, state.tags), [view, state.tags])
   const tagNames = useMemo(() => tags.filter((t) => !t.virtual).map((t) => t.name), [tags])
   const query = queries[tab]

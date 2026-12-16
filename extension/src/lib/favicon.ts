@@ -62,6 +62,27 @@ function globe(size: number): Promise<Uint8Array | null> {
   return pending
 }
 
+function hostname(url: string) {
+  try {
+    const page = new URL(url)
+    return ['https:', 'http:'].includes(page.protocol) ? page.hostname : ''
+  } catch { return '' }
+}
+
+export function indexIcons(links: { url: string; iconHash?: string; favicon?: string }[]) {
+  const exact = new Map<string, string>()
+  const stored = new Map<string, string>()
+  const hosts = new Map<string, string>()
+  for (const { url, iconHash, favicon } of links) {
+    if (favicon) stored.set(url, usableFavicon(favicon))
+    if (!iconHash) continue
+    if (!exact.has(url)) exact.set(url, iconHash)
+    const host = hostname(url)
+    if (host && !hosts.has(host)) hosts.set(host, iconHash)
+  }
+  return { exact, stored, hostHash: (url: string) => hosts.get(hostname(url)) }
+}
+
 const choice = new Map<string, FaviconSource>()
 
 /** Which image to show: Chrome's cache, unless it only has the globe and a copy was stored. */

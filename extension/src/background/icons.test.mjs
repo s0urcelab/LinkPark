@@ -116,11 +116,13 @@ test('stash shares uploads with bookmarks, follows moves, restores and retains s
   assert.equal(s.items[0].iconHash, hash)
   assert.equal(moved.items[0].iconHash, hash)
   state.cache.bookmarks = {}
-  state.iconMaintenance = { at: 0 }
+  state.iconMaintenance = { at: Date.now(), stashVersion: 1 }
   local.clear()
   s.items.push({ url })
   await sync.schedule()
   assert.equal(local.get(hash), blob)
-  assert.ok(retained.has(hash))
   assert.equal(s.items[1].iconHash, hash)
+  state.iconMaintenance = { at: 0 }
+  await sync.schedule()
+  assert.ok(retained.has(hash))
 })

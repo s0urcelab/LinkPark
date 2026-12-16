@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { pickFaviconSrc, usableFavicon } from '../lib/favicon'
 import { getIcon, onIcon } from '../lib/iconDb'
 
-type Props = { url: string; stored?: string; iconHash?: string; size?: number }
+type Props = { url: string; hostHash?: string; stored?: string; iconHash?: string; size?: number }
 
 export function Favicon(props: Props) {
-  return <Icon key={JSON.stringify([props.url, props.iconHash, props.size])} {...props} />
+  return <Icon key={JSON.stringify([props.url, props.iconHash, props.hostHash, props.size])} {...props} />
 }
 
-function Icon({ url, stored, iconHash, size = 16 }: Props) {
+function Icon({ url, stored, iconHash, hostHash, size = 16 }: Props) {
   const root = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const [local, setLocal] = useState<string>()
@@ -35,6 +35,7 @@ function Icon({ url, stored, iconHash, size = 16 }: Props) {
     let disposed = false
     let objectUrl: string | undefined
     let requested = false
+    let hostUrl: string | undefined
     async function load() {
       if (iconHash) {
         const blob = await getIcon(iconHash).catch(() => undefined)
@@ -51,16 +52,26 @@ function Icon({ url, stored, iconHash, size = 16 }: Props) {
         }
       }
       const src = await pickFaviconSrc(url, fallback, size * 2).catch(() => fallback)
-      if (!disposed && !objectUrl) setLocal(src)
+      if (disposed || objectUrl) return
+      if (src) return setLocal(src)
+      // Host matches are display-only and never override a page-specific icon.
+      if (!hostHash || hostHash === iconHash || hostUrl) return
+      const blob = await getIcon(hostHash).catch(() => undefined)
+      if (disposed || objectUrl || hostUrl || !blob) return
+      hostUrl = URL.createObjectURL(blob)
+      setLocal(hostUrl)
     }
     const unsubscribe = iconHash ? onIcon(iconHash, load) : undefined
+    const unsubscribeHost = hostHash && hostHash !== iconHash ? onIcon(hostHash, load) : undefined
     void load()
     return () => {
       disposed = true
       unsubscribe?.()
+      unsubscribeHost?.()
+      if (hostUrl) URL.revokeObjectURL(hostUrl)
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [visible, iconHash, url, fallback, size])
+  }, [visible, iconHash, hostHash, url, fallback, size])
 
   let domain = ''
   try {
