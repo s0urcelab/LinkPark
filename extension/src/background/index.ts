@@ -1,3 +1,5 @@
+import { createIconSync } from './icons'
+import { download } from '../lib/iconTransfer'
 import { api } from '../lib/api'
 import { libraryTagNames } from '../lib/autotag'
 import { tagKey, UNTAGGED, UNTAGGED_LABEL } from '../lib/tags'
@@ -20,7 +22,6 @@ const PERIODIC_ALARM = 'linkpark-periodic'
 // chrome.alarms cannot fire sooner than 30s; shorter backoffs use a timer while the worker is alive.
 const MIN_ALARM_MS = 30_000
 const IMPORT_CHUNK = 1000
-// Favicons are data URLs; 1000 of them can exceed the 16MB request limit.
 const IMPORT_CHUNK_BYTES = 8 << 20
 
 let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -41,7 +42,9 @@ const engine = createSyncEngine({
     void chrome.alarms.clear(RETRY_ALARM)
   },
   onChange: () => void updateBadge(),
+  afterSync: () => void icons.schedule(),
 })
+const icons = createIconSync(engine)
 
 // ---------- badge ----------
 
@@ -109,11 +112,15 @@ async function addBookmark(input: { url: string; title: string; favicon?: string
   if (!url) throw new Error('链接为空')
   const { bookmarks } = buildState(await getItem('cache'), await getItem('outbox'))
   const existing = findByUrl(bookmarks, url)
-  if (existing) return { status: 'exists', id: existing.id }
+  if (existing) {
+    void icons.capture(existing, input.favicon).catch(() => undefined)
+    return { status: 'exists', id: existing.id }
+  }
 
   const title = input.title.trim() || url
-  const op = makeCreateOp({ ...input, url, title, rank: rankForTags(bookmarks, input.tags ?? []) })
+  const op = makeCreateOp({ tags: input.tags, url, title, rank: rankForTags(bookmarks, input.tags ?? []) })
   await engine.enqueue(op)
+  void icons.capture({ id: op.id, url }, input.favicon).catch(() => undefined)
   syncSoon()
   await flash('+', '#16a34a')
   // Callers that already chose tags (or a later edit) are left alone; see autotagNewBookmark.
@@ -130,7 +137,15 @@ async function updateBookmark(id: string, patch: UpdatePayload): Promise<void> {
       patch = { ...patch, rank: rankForTags(bookmarks.filter((b) => b.id !== id), patch.tags) }
     }
   }
-  await engine.enqueue(makeUpdateOp(id, patch))
+  const { favicon, ...fields } = patch
+  if (fields.url) {
+    const url = fields.url.trim()
+    const current = (await getItem('cache')).bookmarks[id]
+    await engine.enqueue(makeUpdateOp(id, fields))
+    void icons.capture({ id, url, iconHash: current?.url === url ? current.iconHash : '' }, favicon).catch(() => undefined)
+  } else {
+    await engine.enqueue(makeUpdateOp(id, fields))
+  }
   syncSoon()
 }
 
@@ -173,6 +188,7 @@ async function stashWindow(windowId: number): Promise<StashResult> {
 }
 
 async function runImport(plan: ImportPlan): Promise<{ imported: number; skipped: number }> {
+  const rememberImport = icons.importWriter()
   const settings = await getItem('settings')
   if (!isConfigured(settings)) throw new Error('请先配置服务端')
   const view = buildState(await getItem('cache'), await getItem('outbox'))
@@ -186,7 +202,9 @@ async function runImport(plan: ImportPlan): Promise<{ imported: number; skipped:
   let skipped = 0
   const chunks = items.length ? chunkImport(items, IMPORT_CHUNK, IMPORT_CHUNK_BYTES) : [[]]
   for (const [i, chunk] of chunks.entries()) {
-    const res = await api.import(settings, chunk, i === 0 ? tags : [])
+    const metadata = chunk.map(({ iconHash, favicon, ...item }) => item)
+    const res = await api.import(settings, metadata, i === 0 ? tags : [])
+    await rememberImport(chunk.flatMap(({ url, iconHash }) => iconHash ? [{ url, hash: iconHash, expected: '', minVersion: res.version }] : []))
     imported += res.imported
     skipped += res.skipped
   }
@@ -200,6 +218,11 @@ async function runImport(plan: ImportPlan): Promise<{ imported: number; skipped:
 
 async function handle(msg: Message): Promise<unknown> {
   switch (msg.type) {
+    case 'iconPriority': {
+      const settings = await getItem('settings')
+      if (isConfigured(settings)) await download(settings, msg.hash)
+      return
+    }
     case 'add':
       return addBookmark(msg)
     case 'update':
@@ -229,8 +252,10 @@ async function handle(msg: Message): Promise<unknown> {
       await engine.discardFailed()
       return
     case 'settingsChanged':
-      if (msg.serverChanged) await engine.resetAndResync()
-      else await engine.sync({ full: true })
+      if (msg.serverChanged) {
+        await icons.reset()
+        await engine.resetAndResync()
+      } else await engine.sync({ full: true })
       return
   }
 }
@@ -279,6 +304,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   } catch {
     await flash('×', '#dc2626')
   }
+})
+
+// No additional tabs permission: only refresh when Chrome exposes the page URL.
+chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+  const url = tab.url
+  if (!change.favIconUrl || !url || tab.incognito) return
+  void getItem('cache').then(cache => {
+    const bookmark = Object.values(cache.bookmarks).find(b => b.url === url)
+    if (bookmark) return icons.capture(bookmark, change.favIconUrl)
+  }).catch(() => undefined)
 })
 
 // ---------- omnibox (keyword "lp") ----------

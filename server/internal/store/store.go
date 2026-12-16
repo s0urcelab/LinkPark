@@ -232,6 +232,11 @@ func (s *Store) applyCreate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", invalid("bad rank %q", p.Rank)
 	}
 
+	if p.IconHash != "" {
+		if err := validateIconHash(p.IconHash); err != nil {
+			return "", err
+		}
+	}
 	var existingID string
 	err = tx.QueryRowContext(ctx, `SELECT id FROM bookmarks WHERE url = ? AND deleted_at IS NULL`, url).Scan(&existingID)
 	switch {
@@ -242,7 +247,8 @@ func (s *Store) applyCreate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 	}
 
 	var deleted sql.NullInt64
-	err = tx.QueryRowContext(ctx, `SELECT deleted_at FROM bookmarks WHERE id = ?`, op.ID).Scan(&deleted)
+	var favicon, iconHash string
+	err = tx.QueryRowContext(ctx, `SELECT deleted_at, favicon, icon_hash FROM bookmarks WHERE id = ?`, op.ID).Scan(&deleted, &favicon, &iconHash)
 	if err == nil && deleted.Valid {
 		// A delete for this id already happened; don't resurrect it.
 		return model.StatusIgnored, nil
@@ -256,16 +262,27 @@ func (s *Store) applyCreate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", err
 	}
 	now := s.nowMs()
+	// A repeated create from an old client may lack either icon field.
+	if p.Favicon != "" && len(p.Favicon) <= maxFaviconLen {
+		favicon = p.Favicon
+	}
+	if p.IconHash != "" {
+		iconHash = p.IconHash
+	}
+	favicon, err = legacyFallback(ctx, tx, iconHash, favicon)
+	if err != nil {
+		return "", err
+	}
 	createdAt := p.CreatedAt
 	if createdAt <= 0 || createdAt > now {
 		createdAt = now
 	}
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO bookmarks (id, url, title, favicon, rank, created_at, updated_at, version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET url = excluded.url, title = excluded.title, favicon = excluded.favicon,
+		INSERT INTO bookmarks (id, url, title, favicon, icon_hash, rank, created_at, updated_at, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET url = excluded.url, title = excluded.title, favicon = excluded.favicon, icon_hash = excluded.icon_hash,
 			rank = excluded.rank, updated_at = excluded.updated_at, version = excluded.version`,
-		op.ID, url, title, truncate(p.Favicon, maxURLLen), p.Rank, createdAt, now, version)
+		op.ID, url, title, favicon, iconHash, p.Rank, createdAt, now, version)
 	if err != nil {
 		return "", err
 	}
@@ -281,9 +298,10 @@ func (s *Store) applyUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", err
 	}
 
-	var url, title, favicon, rank string
-	err := tx.QueryRowContext(ctx, `SELECT url, title, favicon, rank FROM bookmarks WHERE id = ? AND deleted_at IS NULL`, op.ID).
-		Scan(&url, &title, &favicon, &rank)
+	var url, title, favicon, iconHash, rank string
+	var updatedAt int64
+	err := tx.QueryRowContext(ctx, `SELECT url, title, favicon, icon_hash, rank, updated_at FROM bookmarks WHERE id = ? AND deleted_at IS NULL`, op.ID).
+		Scan(&url, &title, &favicon, &iconHash, &rank, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.StatusIgnored, nil
 	}
@@ -291,6 +309,12 @@ func (s *Store) applyUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", err
 	}
 
+	if (p.ExpectedIconHash != nil && *p.ExpectedIconHash != iconHash) || (p.ExpectedURL != nil && *p.ExpectedURL != url) {
+		return model.StatusIgnored, nil
+	}
+	if p.URL != nil || p.Title != nil || p.Rank != nil || p.Tags != nil {
+		updatedAt = s.nowMs()
+	}
 	if p.URL != nil {
 		u, err := normalizeURL(*p.URL)
 		if err != nil {
@@ -304,14 +328,30 @@ func (s *Store) applyUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 			if other > 0 {
 				return model.StatusDuplicate, nil
 			}
+			// Old clients do not know to detach the previous page's icon.
+			iconHash, favicon = "", ""
 		}
 		url = u
 	}
 	if p.Title != nil {
 		title = truncate(strings.TrimSpace(*p.Title), maxTitleLen)
 	}
-	if p.Favicon != nil {
-		favicon = truncate(*p.Favicon, maxURLLen)
+	if p.Favicon != nil && len(*p.Favicon) <= maxFaviconLen {
+		favicon = *p.Favicon
+	}
+	if p.IconHash != nil {
+		if *p.IconHash != "" {
+			if err := validateIconHash(*p.IconHash); err != nil {
+				return "", err
+			}
+		}
+		iconHash = *p.IconHash
+	}
+	if p.IconHash != nil || p.Favicon != nil {
+		favicon, err = legacyFallback(ctx, tx, iconHash, favicon)
+		if err != nil {
+			return "", err
+		}
 	}
 	if p.Rank != nil {
 		if !validRank(*p.Rank) {
@@ -330,8 +370,8 @@ func (s *Store) applyUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bookmarks SET url = ?, title = ?, favicon = ?, rank = ?, updated_at = ?, version = ? WHERE id = ?`,
-		url, title, favicon, rank, s.nowMs(), version, op.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE bookmarks SET url = ?, title = ?, favicon = ?, icon_hash = ?, rank = ?, updated_at = ?, version = ? WHERE id = ?`,
+		url, title, favicon, iconHash, rank, updatedAt, version, op.ID); err != nil {
 		return "", err
 	}
 	if p.Tags != nil {
@@ -431,7 +471,7 @@ func changedSince(since int64) string {
 
 func listBookmarks(ctx context.Context, tx *sql.Tx, since int64) ([]model.Bookmark, error) {
 	q := `
-		SELECT id, url, title, favicon, rank, created_at, updated_at, deleted_at, version,
+		SELECT id, url, title, favicon, icon_hash, rank, created_at, updated_at, deleted_at, version,
 			COALESCE((SELECT group_concat(t.name, char(31)) FROM bookmark_tags bt JOIN tags t ON t.id = bt.tag_id
 				WHERE bt.bookmark_id = bookmarks.id), '')
 		FROM bookmarks` + changedSince(since)
@@ -446,7 +486,7 @@ func listBookmarks(ctx context.Context, tx *sql.Tx, since int64) ([]model.Bookma
 		var b model.Bookmark
 		var deleted sql.NullInt64
 		var tags string
-		if err := rows.Scan(&b.ID, &b.URL, &b.Title, &b.Favicon, &b.Rank, &b.CreatedAt, &b.UpdatedAt, &deleted, &b.Version, &tags); err != nil {
+		if err := rows.Scan(&b.ID, &b.URL, &b.Title, &b.Favicon, &b.IconHash, &b.Rank, &b.CreatedAt, &b.UpdatedAt, &deleted, &b.Version, &tags); err != nil {
 			return nil, err
 		}
 		if deleted.Valid {
@@ -511,9 +551,15 @@ func (s *Store) Import(ctx context.Context, items []model.ImportItem, tags []mod
 		}
 		tags := lenientTags(it.Tags)
 		icon := cleanFavicon(it.Favicon)
+		if !iconHashRE.MatchString(it.IconHash) {
+			it.IconHash = ""
+		}
 		if e, ok := merged[url]; ok {
 			skipped++
 			e.tags = lenientTags(append(e.tags, tags...))
+			if e.item.IconHash == "" {
+				e.item.IconHash = it.IconHash
+			}
 			if e.item.Favicon == "" {
 				e.item.Favicon = icon
 			}
@@ -557,9 +603,13 @@ func (s *Store) Import(ctx context.Context, items []model.ImportItem, tags []mod
 		if !validRank(rank) {
 			rank = ""
 		}
+		favicon, err := legacyFallback(ctx, tx, e.item.IconHash, e.item.Favicon)
+		if err != nil {
+			return model.ImportResult{}, err
+		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO bookmarks (id, url, title, favicon, rank, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, url, title, e.item.Favicon, rank, createdAt, now, version); err != nil {
+			INSERT INTO bookmarks (id, url, title, favicon, icon_hash, rank, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, url, title, favicon, e.item.IconHash, rank, createdAt, now, version); err != nil {
 			return model.ImportResult{}, err
 		}
 		if err := setTags(ctx, tx, id, e.tags); err != nil {

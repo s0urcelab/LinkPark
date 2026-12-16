@@ -60,7 +60,7 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
   if (compact) {
     return (
       <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}>
-        <Favicon url={b.url} stored={b.favicon} size={16} />
+        <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} size={16} />
         <button
           className="flex min-w-0 flex-1 items-center self-stretch text-left"
           onClick={open}
@@ -81,7 +81,7 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
     <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
       {/* Same height as the title line (`text-sm` / `leading-normal`), so the icon centers on the glyphs instead of the top of the line box. */}
       <div className="flex h-[calc(0.875rem*1.5)] shrink-0 items-center">
-        <Favicon url={b.url} stored={b.favicon} />
+        <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} />
       </div>
       <div className="min-w-0 flex-1">
         <button className="block w-full text-left" onClick={open} onAuxClick={open} onKeyDown={openMenuFromKeyboard} title={b.url}>

@@ -4,11 +4,12 @@ package model
 import "encoding/json"
 
 type Bookmark struct {
-	ID      string   `json:"id"`
-	URL     string   `json:"url"`
-	Title   string   `json:"title"`
-	Favicon string   `json:"favicon"`
-	Tags    []string `json:"tags"`
+	ID       string   `json:"id"`
+	URL      string   `json:"url"`
+	Title    string   `json:"title"`
+	Favicon  string   `json:"favicon"`
+	IconHash string   `json:"iconHash,omitempty"`
+	Tags     []string `json:"tags"`
 	// Rank is the bookmark's place in the single global order (a fractional-index key
 	// compared bytewise). Any tag filter shows its results in this order.
 	Rank      string `json:"rank"`
@@ -81,6 +82,7 @@ type CreatePayload struct {
 	URL       string   `json:"url"`
 	Title     string   `json:"title"`
 	Favicon   string   `json:"favicon"`
+	IconHash  string   `json:"iconHash,omitempty"`
 	Tags      []string `json:"tags"`
 	Rank      string   `json:"rank"`
 	CreatedAt int64    `json:"created_at"`
@@ -88,11 +90,14 @@ type CreatePayload struct {
 
 // UpdatePayload fields are optional; nil means "leave unchanged".
 type UpdatePayload struct {
-	URL     *string   `json:"url"`
-	Title   *string   `json:"title"`
-	Favicon *string   `json:"favicon"`
-	Tags    *[]string `json:"tags"`
-	Rank    *string   `json:"rank"`
+	URL              *string   `json:"url"`
+	Title            *string   `json:"title"`
+	Favicon          *string   `json:"favicon"`
+	IconHash         *string   `json:"iconHash,omitempty"`
+	ExpectedIconHash *string   `json:"expectedIconHash,omitempty"`
+	ExpectedURL      *string   `json:"expectedUrl,omitempty"`
+	Tags             *[]string `json:"tags"`
+	Rank             *string   `json:"rank"`
 }
 
 // TagUpdatePayload: Name renames the tag on every bookmark (merging into an existing
@@ -146,7 +151,8 @@ type ImportItem struct {
 	Rank      string   `json:"rank"`
 	CreatedAt int64    `json:"created_at"`
 	// Data-URL image captured at import. Empty when the client had nothing to store.
-	Favicon string `json:"favicon"`
+	Favicon  string `json:"favicon"`
+	IconHash string `json:"iconHash,omitempty"`
 }
 
 type ImportResult struct {

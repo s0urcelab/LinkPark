@@ -19,16 +19,16 @@ export class ApiError extends Error {
 
 const TIMEOUT_MS = 20_000
 
-async function request<T>(settings: ServerSettings, method: string, path: string, body?: unknown): Promise<T> {
+async function response(settings: ServerSettings, method: string, path: string, body?: unknown): Promise<Response> {
   let res: Response
   try {
     res = await fetch(settings.serverUrl + path, {
       method,
       headers: {
         Authorization: `Bearer ${settings.token}`,
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(body !== undefined ? { 'Content-Type': body instanceof Blob ? 'image/png' : 'application/json' } : {}),
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
   } catch (e) {
@@ -44,10 +44,17 @@ async function request<T>(settings: ServerSettings, method: string, path: string
     }
     throw new ApiError(res.status, msg)
   }
-  return (await res.json()) as T
+  return res
+}
+
+async function request<T>(settings: ServerSettings, method: string, path: string, body?: unknown): Promise<T> {
+  return (await response(settings, method, path, body)).json()
 }
 
 export const api = {
+  missingIcons: (s: ServerSettings, hashes: string[]) => request<{ missing: string[] }>(s, 'POST', '/api/v1/icons/missing', { hashes }),
+  uploadIcon: (s: ServerSettings, hash: string, blob: Blob) => response(s, 'PUT', `/api/v1/icons/${hash}`, blob),
+  downloadIcon: async (s: ServerSettings, hash: string) => (await response(s, 'GET', `/api/v1/icons/${hash}`)).blob(),
   postOps: (s: ServerSettings, ops: Op[]) => request<OpsResponse>(s, 'POST', '/api/v1/ops', { ops }),
   pull: (s: ServerSettings, since: number) => request<PullResponse>(s, 'GET', `/api/v1/bookmarks?since=${since}`),
   import: (s: ServerSettings, bookmarks: ImportItem[], tags: TagMeta[] = []) =>

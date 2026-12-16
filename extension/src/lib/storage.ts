@@ -25,7 +25,17 @@ export interface ToolbarIcon {
   dataUrl: string
 }
 
+export interface IconCandidate {
+  minVersion?: number
+  id?: string
+  url: string
+  hash: string
+  expected: string
+}
+
 export interface StorageSchema {
+  iconCandidates: IconCandidate[]
+  iconMaintenance: { at: number }
   prefs: Prefs
   popupState: PopupState
   settings: Settings
@@ -40,6 +50,8 @@ export interface StorageSchema {
 export type StorageKey = keyof StorageSchema
 
 export const defaults: StorageSchema = {
+  iconCandidates: [],
+  iconMaintenance: { at: 0 },
   prefs: { sort: 'default', compact: false },
   popupState: { tab: 'all', queries: { all: '', stash: '' }, tags: [], scrollTop: 0, stashOpen: [] },
   settings: { serverUrl: '', token: '', aiUrl: '', aiKey: '' },

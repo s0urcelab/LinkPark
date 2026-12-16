@@ -109,6 +109,9 @@ func main() {
 			if err := st.PruneAppliedOps(ctx, 30*24*time.Hour); err != nil && ctx.Err() == nil {
 				log.Warn("prune applied ops", "err", err)
 			}
+			if err := st.PruneIcons(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("prune icons", "err", err)
+			}
 			select {
 			case <-ctx.Done():
 				return

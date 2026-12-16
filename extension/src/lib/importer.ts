@@ -179,7 +179,7 @@ export function rankImport(
   return { items: plan.items.map((it, i) => ({ ...it, rank: bookmarkRanks[i] })), tags }
 }
 
-/** Splits an import so one request stays under the server body limit once favicons are attached. */
+/** Splits an import so one request stays under the server body limit. */
 export function chunkImport<T>(items: T[], maxItems = 1000, maxBytes = 8 << 20): T[][] {
   const chunks: T[][] = []
   let cur: T[] = []

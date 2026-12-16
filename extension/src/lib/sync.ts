@@ -18,6 +18,7 @@ export interface SyncDeps {
   scheduleRetry(delayMs: number): void
   cancelRetry(): void
   onChange?(): void
+  afterSync?(): void
   now?(): number
 }
 
@@ -120,6 +121,7 @@ export function createSyncEngine(deps: SyncDeps) {
         notice: dup ? `${dup} 个书签在服务端已存在，已跳过` : undefined,
       })
       if (outbox.length > batch.length) rerun = true
+      else deps.afterSync?.()
     } catch (e) {
       const err = e instanceof ApiError ? e : new ApiError(0, String(e))
 

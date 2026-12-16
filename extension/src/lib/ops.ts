@@ -121,6 +121,7 @@ export function applyOp(s: Entities, op: Op): void {
       s.bookmarks[op.id] = {
         ...cur,
         ...(p.url !== undefined && { url: p.url }),
+        ...(p.url !== undefined && p.url !== cur.url && { iconHash: '', favicon: '' }),
         ...(p.title !== undefined && { title: p.title }),
         ...(p.favicon !== undefined && { favicon: p.favicon }),
         ...(p.tags !== undefined && { tags: p.tags }),

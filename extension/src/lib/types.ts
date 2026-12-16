@@ -1,4 +1,5 @@
 export interface Bookmark {
+  iconHash?: string
   id: string
   url: string
   title: string
@@ -54,6 +55,9 @@ export interface CreatePayload {
 }
 
 export interface UpdatePayload {
+  iconHash?: string
+  expectedIconHash?: string
+  expectedUrl?: string
   url?: string
   title?: string
   favicon?: string
@@ -108,6 +112,7 @@ export interface PullResponse {
 }
 
 export interface ImportItem {
+  iconHash?: string
   url: string
   title: string
   tags: string[]

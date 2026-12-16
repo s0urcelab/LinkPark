@@ -6,7 +6,7 @@
 Authorization: Bearer <token>
 ```
 
-请求和响应都是 JSON。错误体为 `{"error":"..."}`。
+除图标二进制上传、下载外，请求和响应使用 JSON。错误体为 `{"error":"..."}`。
 
 | 状态码 | 何时 |
 | --- | --- |
@@ -66,16 +66,16 @@ Authorization: Bearer <token>
 {
   "url": "https://example.com",
   "title": "Example",
-  "favicon": "",
+  "iconHash": "",
   "tags": ["阅读"],
   "rank": "V",
   "created_at": 1710000000000
 }
 ```
 
-`url` 必填，最长 8192。`title` 最长 1024。`rank` 匹配 `^[0-9A-Za-z]{0,128}$`。`favicon` 按字节截断到 8192。标签规则见 [数据模型](model.md)。未删除书签中 URL 已存在时，本条为 `duplicate`。
+`url` 必填，最长 8192。`title` 最长 1024。`rank` 匹配 `^[0-9A-Za-z]{0,128}$`。`iconHash` 为空或图片字节的 SHA-256（64 位小写十六进制）。旧字段 `favicon` 最长 64 KiB。标签规则见 [数据模型](model.md)。未删除书签中 URL 已存在时，本条为 `duplicate`。
 
-更新 payload 的每个字段都可选，缺省表示不改：`url`、`title`、`favicon`、`tags`、`rank`。
+更新 payload 的每个字段都可选，缺省表示不改：`url`、`title`、`iconHash`、`favicon`、`tags`、`rank`。图标补写可带 `expectedUrl`、`expectedIconHash`（无图用空串），任一与当前记录不符则返回 `ignored`。仅改图标不改 `updated_at`。
 
 删除不需要 payload。目标已删除或不存在时仍写下墓碑，结果为 `ignored`。
 
@@ -134,14 +134,14 @@ Authorization: Bearer <token>
       "tags": ["技术", "Go"],
       "rank": "V",
       "created_at": 1710000000000,
-      "favicon": "data:image/png;base64,..."
+      "iconHash": ""
     }
   ],
   "tags": [{ "name": "技术", "rank": "G", "pinned": true }]
 }
 ```
 
-`favicon` 只接受图片 data URL（png、jpeg、gif、webp、x-icon），最长 64KB；过长或不是图片则丢弃该字段，书签仍会导入。标签元数据仅在该名字还没有元数据时写入。
+导入支持 `iconHash`，格式错误则忽略。兼容旧版 `favicon`，只接受图片 data URL（png、jpeg、gif、webp、x-icon），最长 64KB；过长或不是图片则丢弃该字段，书签仍会导入。标签元数据仅在该名字还没有元数据时写入。
 
 ```json
 {"imported": 10, "skipped": 2, "version": 43}
@@ -164,3 +164,13 @@ Authorization: Bearer <token>
 ```json
 {"tags": [{"name": "阅读", "count": 12}]}
 ```
+
+## 网站图标
+
+以下路径相对于 `/api/v1`，使用相同的 Bearer 鉴权。`{hash}` 是图片原始 PNG 字节的 SHA-256 小写十六进制摘要。
+
+- `PUT /icons/{hash}`：请求体为 32×32 PNG（二进制，最多 16 KiB）。服务端校验图像和摘要，成功或重复上传均返回 204。
+- `GET /icons/{hash}`：返回 `image/png`，不存在返回 404。允许私有缓存一年，内容不可变。
+- `POST /icons/missing`：请求 `{"hashes":[...]}`，最多 500 项，返回 `{"missing":[...]}`（去重）。
+
+单独上传图片不增加书签版本；若该上传同时清除了书签上的旧 `favicon` 回退字段，则这些书签共享一次版本更新。扩展确认图片已存在后，通过 `POST /ops` 更新引用。

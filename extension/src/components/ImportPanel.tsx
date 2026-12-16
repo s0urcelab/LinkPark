@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
-import { fillFavicons } from '../lib/favicon'
+import { parallel } from '../lib/iconTransfer'
+import { captureIcon } from '../lib/favicon'
 import { flattenTree, folderTree, parseBookmarksHtml, summarize, type FolderNode, type TreeNode } from '../lib/importer'
 import { send } from '../lib/messages'
 import { ChevronRightIcon } from './icons'
@@ -59,8 +60,14 @@ export function ImportPanel({ onFinished, onSkip }: { onFinished?(): void; onSki
   const run = async () => {
     setPhase({ kind: 'importing' })
     try {
-      const items = await fillFavicons(plan.items, (done, total) => {
-        if (total > 0) setPhase({ kind: 'importing', icons: { done, total } })
+      const items = plan.items.map(item => ({ ...item }))
+      const total = items.length
+      let done = 0
+      await parallel(items, async item => {
+        item.iconHash = await captureIcon(item.url, item.favicon).catch(() => undefined)
+        delete item.favicon
+        done++
+        if (done === 1 || done % 25 === 0) setPhase({ kind: 'importing', icons: { done, total } })
       })
       setPhase({ kind: 'importing' })
       const res = await send({ type: 'import', ...plan, items })

@@ -37,6 +37,10 @@ func New(s *store.Store, token string, log *slog.Logger) http.Handler {
 	authed.HandleFunc("GET /api/v1/tags", srv.handleTags)
 	authed.HandleFunc("GET /api/v1/stats", srv.handleStats)
 
+	authed.HandleFunc("PUT /api/v1/icons/{hash}", srv.handlePutIcon)
+	authed.HandleFunc("GET /api/v1/icons/{hash}", srv.handleGetIcon)
+	authed.HandleFunc("POST /api/v1/icons/missing", srv.handleMissingIcons)
+
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -54,7 +58,7 @@ func cors(next http.Handler) http.Handler {
 		if strings.HasPrefix(origin, "chrome-extension://") {
 			h := w.Header()
 			h.Set("Access-Control-Allow-Origin", origin)
-			h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 			h.Set("Access-Control-Max-Age", "86400")
 			h.Add("Vary", "Origin")

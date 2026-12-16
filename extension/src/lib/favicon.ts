@@ -1,3 +1,5 @@
+import { hashIcon, putIcon } from './iconDb.ts'
+
 /**
  * Chrome serves a generic globe when a page has no cached favicon. Comparing against
  * that image (probed once per size) tells a real icon from the placeholder, so a dead
@@ -13,7 +15,6 @@ const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|x-icon|vnd\.microsoft\.ic
 const PROBE_URL = 'https://favicon.invalid/'
 
 const CAPTURE_SIZE = 32
-const CAPTURE_CONCURRENCY = 8
 
 export type FaviconSource = 'cache' | 'stored'
 
@@ -36,7 +37,7 @@ export function faviconCacheURL(pageUrl: string, size: number): string {
   return `${chrome.runtime.getURL('/_favicon/')}?pageUrl=${encodeURIComponent(pageUrl)}&size=${size}`
 }
 
-async function fetchIcon(pageUrl: string, size: number): Promise<{ bytes: Uint8Array; mime: string } | null> {
+async function fetchIcon(pageUrl: string, size: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; mime: string } | null> {
   try {
     const res = await fetch(faviconCacheURL(pageUrl, size))
     if (!res.ok) return null
@@ -56,60 +57,9 @@ function globe(size: number): Promise<Uint8Array | null> {
   if (!pending) {
     pending = fetchIcon(PROBE_URL, size).then((icon) => icon?.bytes ?? null)
     defaultIcon.set(size, pending)
+    void pending.then(bytes => { if (!bytes) defaultIcon.delete(size) })
   }
   return pending
-}
-
-function toDataURL(bytes: Uint8Array, mime: string): string {
-  let bin = ''
-  const step = 0x8000
-  for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode(...bytes.subarray(i, i + step))
-  return usableFavicon(`data:${mime};base64,${btoa(bin)}`)
-}
-
-/**
- * Fills missing favicons from Chrome's cache. The globe placeholder is not stored,
- * and an icon already present (for example from an HTML export) is left as-is.
- */
-export async function fillFavicons<T extends { url: string; favicon?: string }>(
-  items: T[],
-  onProgress?: (done: number, total: number) => void,
-): Promise<T[]> {
-  const known = new Map<string, string>()
-  for (const it of items) {
-    const icon = usableFavicon(it.favicon)
-    if (icon && !known.has(it.url)) known.set(it.url, icon)
-  }
-  const urls = [...new Set(items.map((it) => it.url))].filter((url) => !known.has(url))
-  if (urls.length) {
-    const def = await globe(CAPTURE_SIZE)
-    let done = 0
-    let cursor = 0
-    const worker = async () => {
-      while (cursor < urls.length) {
-        const url = urls[cursor++]
-        const icon = await fetchIcon(url, CAPTURE_SIZE)
-        if (def && icon && chooseFavicon(icon.bytes, def) === 'cache') {
-          const data = toDataURL(icon.bytes, icon.mime)
-          if (data) known.set(url, data)
-        }
-        done++
-        if (onProgress && (done === 1 || done === urls.length || done % 25 === 0)) onProgress(done, urls.length)
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(CAPTURE_CONCURRENCY, urls.length) }, () => worker()))
-  }
-
-  return items.map((it) => {
-    const icon = known.get(it.url)
-    if (!icon) {
-      if (!it.favicon) return it
-      const copy = { ...it }
-      delete copy.favicon
-      return copy
-    }
-    return it.favicon === icon ? it : { ...it, favicon: icon }
-  })
 }
 
 const choice = new Map<string, FaviconSource>()
@@ -122,7 +72,65 @@ export async function pickFaviconSrc(pageUrl: string, stored: string, size: numb
   if (prev === 'cache') return cacheSrc
   if (prev === 'stored') return stored
   const [icon, def] = await Promise.all([fetchIcon(pageUrl, size), globe(size)])
-  const src = chooseFavicon(icon?.bytes ?? null, def)
+  if (!icon) return stored
+  if (!def) return cacheSrc
+  const src = chooseFavicon(icon.bytes, def)
   choice.set(key, src)
   return src === 'stored' ? stored : cacheSrc
+}
+
+const MAX_SOURCE_BYTES = 1024 * 1024
+
+async function sourceBlob(source: string): Promise<Blob | undefined> {
+  if (source.length > 2 * MAX_SOURCE_BYTES) return
+  const url = new URL(source)
+  if (url.protocol === 'data:') {
+    if (!source.slice(0, 11).toLowerCase().startsWith('data:image/')) return
+  } else {
+    if (!['http:', 'https:'].includes(url.protocol)) return
+    const origins = [url.protocol + '//' + url.hostname + '/*']
+    if (!await chrome.permissions.contains({ origins })) return
+  }
+  const response = await fetch(url.href, {
+    credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok || Number(response.headers.get('content-length')) > MAX_SOURCE_BYTES) return
+  const blob = await response.blob()
+  if (blob.size && blob.size <= MAX_SOURCE_BYTES) return blob
+}
+
+async function normalizeIcon(blob: Blob): Promise<Blob | undefined> {
+  const bitmap = await createImageBitmap(blob)
+  try {
+    const canvas = new OffscreenCanvas(CAPTURE_SIZE, CAPTURE_SIZE)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const scale = CAPTURE_SIZE / Math.max(bitmap.width, bitmap.height)
+    const width = bitmap.width * scale
+    const height = bitmap.height * scale
+    ctx.drawImage(bitmap, (CAPTURE_SIZE - width) / 2, (CAPTURE_SIZE - height) / 2, width, height)
+    const png = await canvas.convertToBlob({ type: 'image/png' })
+    if (png.size && png.size <= 16 * 1024) return png
+  } finally {
+    bitmap.close()
+  }
+}
+
+/** Worker-safe: never guess a remote icon URL or request new permissions. */
+export async function captureIcon(url: string, source?: string): Promise<string | undefined> {
+  const [cached, def] = await Promise.all([fetchIcon(url, CAPTURE_SIZE), globe(CAPTURE_SIZE)])
+  let png: Blob | undefined
+  if (cached && def && chooseFavicon(cached.bytes, def) === 'cache') {
+    png = await normalizeIcon(new Blob([cached.bytes], { type: cached.mime })).catch(() => undefined)
+  }
+  if (!png && source) {
+    const blob = await sourceBlob(source).catch(() => undefined)
+    if (blob && chooseFavicon(new Uint8Array(await blob.arrayBuffer()), def) === 'cache') {
+      png = await normalizeIcon(blob).catch(() => undefined)
+    }
+  }
+  if (!png) return
+  const hash = await hashIcon(png)
+  await putIcon(hash, png)
+  return hash
 }

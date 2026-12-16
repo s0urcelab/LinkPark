@@ -22,6 +22,7 @@ const SAVE_DELAY_MS = 150
 export function App() {
   const cache = useStorage('cache')
   const outbox = useStorage('outbox')
+  const candidates = useStorage('iconCandidates')
   const settings = useStorage('settings')
   const prefs = useStorage('prefs')
 
@@ -71,7 +72,14 @@ export function App() {
   }, [toast])
 
   const state = useMemo(() => (cache && outbox ? buildState(cache, outbox) : { bookmarks: [], stashes: [], tags: {} }), [cache, outbox])
-  const view = state.bookmarks
+  const view = useMemo(() => {
+    if (!candidates?.length) return state.bookmarks
+    const byUrl = new Map(candidates.map(c => [c.url, c]))
+    return state.bookmarks.map(b => {
+      const c = byUrl.get(b.url)
+      return c && (!c.id || c.id === b.id) && (b.iconHash || '') === c.expected ? { ...b, iconHash: c.hash } : b
+    })
+  }, [state.bookmarks, candidates])
   const tags = useMemo(() => buildTagList(view, state.tags), [view, state.tags])
   const tagNames = useMemo(() => tags.filter((t) => !t.virtual).map((t) => t.name), [tags])
   const query = queries[tab]
