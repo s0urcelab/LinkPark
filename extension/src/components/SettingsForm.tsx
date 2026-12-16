@@ -62,8 +62,8 @@ export function SettingsForm({ onSaved, submitLabel = '保存' }: { onSaved?(): 
     await requestHostAccess(url)
     setStatus({ kind: 'busy' })
     try {
-      const { tags } = await api.tags({ serverUrl: url, token: token.trim() })
-      setStatus({ kind: 'ok', msg: `连接成功（服务端共有 ${tags.length} 个标签）` })
+      const { bookmarks, stashes } = await api.stats({ serverUrl: url, token: token.trim() })
+      setStatus({ kind: 'ok', msg: `连接成功（服务端共有 ${bookmarks} 个书签、${stashes} 个暂存区）` })
     } catch (e) {
       setStatus({ kind: 'error', msg: (e as Error).message })
     }

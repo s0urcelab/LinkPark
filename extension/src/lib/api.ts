@@ -53,4 +53,5 @@ export const api = {
   import: (s: ServerSettings, bookmarks: ImportItem[], tags: TagMeta[] = []) =>
     request<ImportResponse>(s, 'POST', '/api/v1/import', { bookmarks, tags }),
   tags: (s: ServerSettings) => request<{ tags: { name: string; count: number }[] }>(s, 'GET', '/api/v1/tags'),
+  stats: (s: ServerSettings) => request<{ bookmarks: number; stashes: number }>(s, 'GET', '/api/v1/stats'),
 }

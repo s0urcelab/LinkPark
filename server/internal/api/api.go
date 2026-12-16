@@ -35,6 +35,7 @@ func New(s *store.Store, token string, log *slog.Logger) http.Handler {
 	authed.HandleFunc("GET /api/v1/bookmarks", srv.handleList)
 	authed.HandleFunc("POST /api/v1/import", srv.handleImport)
 	authed.HandleFunc("GET /api/v1/tags", srv.handleTags)
+	authed.HandleFunc("GET /api/v1/stats", srv.handleStats)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +194,15 @@ func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tags": tags})
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	bookmarks, stashes, err := s.store.Counts(r.Context())
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"bookmarks": bookmarks, "stashes": stashes})
 }
 
 func (s *Server) storeError(w http.ResponseWriter, err error) {

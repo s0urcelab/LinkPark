@@ -462,6 +462,15 @@ func listBookmarks(ctx context.Context, tx *sql.Tx, since int64) ([]model.Bookma
 	return out, rows.Err()
 }
 
+// Counts returns live bookmarks and stash groups. Tombstones are excluded.
+func (s *Store) Counts(ctx context.Context) (bookmarks, stashes int, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM bookmarks WHERE deleted_at IS NULL),
+			(SELECT COUNT(*) FROM stashes WHERE deleted_at IS NULL)`).Scan(&bookmarks, &stashes)
+	return bookmarks, stashes, err
+}
+
 func (s *Store) ListTags(ctx context.Context) ([]model.TagCount, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t.name, COUNT(*) FROM tags t

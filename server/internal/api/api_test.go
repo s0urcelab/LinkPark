@@ -99,6 +99,28 @@ func TestOpsAndPull(t *testing.T) {
 	}
 
 	code, body = do(t, ts, "POST", "/api/v1/ops", testToken, map[string]any{"ops": []map[string]any{
+		{"op_id": "s1", "entity": "stash", "type": "create", "id": "st1", "payload": map[string]any{
+			"name": "window", "items": []map[string]any{{"url": "https://c.com", "title": "C"}},
+		}},
+		{"op_id": "s2", "entity": "stash", "type": "create", "id": "st2", "payload": map[string]any{
+			"name": "gone", "items": []map[string]any{{"url": "https://d.com", "title": "D"}},
+		}},
+	}})
+	if code != http.StatusOK {
+		t.Fatalf("stash create: %d %v", code, body)
+	}
+	code, body = do(t, ts, "POST", "/api/v1/ops", testToken, map[string]any{"ops": []map[string]any{
+		{"op_id": "s3", "entity": "stash", "type": "delete", "id": "st2"},
+	}})
+	if code != http.StatusOK {
+		t.Fatalf("stash delete: %d %v", code, body)
+	}
+	code, body = do(t, ts, "GET", "/api/v1/stats", testToken, nil)
+	if code != http.StatusOK || body["bookmarks"].(float64) != 1 || body["stashes"].(float64) != 1 {
+		t.Fatalf("stats should skip tombstones: %d %v", code, body)
+	}
+
+	code, body = do(t, ts, "POST", "/api/v1/ops", testToken, map[string]any{"ops": []map[string]any{
 		{"op_id": "o4", "entity": "bookmark", "type": "update", "id": "b1"},
 	}})
 	if code != http.StatusUnprocessableEntity {
