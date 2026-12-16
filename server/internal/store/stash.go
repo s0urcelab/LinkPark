@@ -25,7 +25,12 @@ func normalizeStashItems(in []model.StashItem) ([]model.StashItem, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, model.StashItem{URL: url, Title: truncate(strings.TrimSpace(it.Title), maxTitleLen)})
+		if it.IconHash != "" {
+			if err := validateIconHash(it.IconHash); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, model.StashItem{IconHash: it.IconHash, URL: url, Title: truncate(strings.TrimSpace(it.Title), maxTitleLen)})
 	}
 	return out, nil
 }
@@ -112,12 +117,50 @@ func (s *Store) stashUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", err
 	}
 	var name, items string
-	err := tx.QueryRowContext(ctx, `SELECT name, items FROM stashes WHERE id = ? AND deleted_at IS NULL`, op.ID).Scan(&name, &items)
+	var updated int64
+	err := tx.QueryRowContext(ctx, `SELECT name, items, updated_at FROM stashes WHERE id = ? AND deleted_at IS NULL`, op.ID).Scan(&name, &items, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.StatusIgnored, nil
 	}
 	if err != nil {
 		return "", err
+	}
+	if p.Icons != nil {
+		if p.Items != nil || p.Name != nil || len(p.Icons) > maxStashItems {
+			return "", invalid("invalid stash icon patch")
+		}
+		// Match by URL and prior hash, never by an index that a concurrent move can change.
+		type key struct{ url, hash string }
+		patches := make(map[key]string)
+		for _, patch := range p.Icons {
+			if err := validateIconHash(patch.Hash); err != nil {
+				return "", err
+			}
+			if patch.Expected != "" {
+				if err := validateIconHash(patch.Expected); err != nil {
+					return "", err
+				}
+			}
+			patches[key{patch.URL, patch.Expected}] = patch.Hash
+		}
+		var current []model.StashItem
+		if err := json.Unmarshal([]byte(items), &current); err != nil {
+			return "", err
+		}
+		changed := false
+		for i, it := range current {
+			if hash := patches[key{it.URL, it.IconHash}]; hash != "" && hash != it.IconHash {
+				current[i].IconHash = hash
+				changed = true
+			}
+		}
+		if !changed {
+			return model.StatusIgnored, nil
+		}
+		body, _ := json.Marshal(current)
+		items = string(body)
+	} else {
+		updated = s.nowMs()
 	}
 	if p.Name != nil {
 		name = truncate(strings.TrimSpace(*p.Name), maxStashNameLen)
@@ -127,6 +170,22 @@ func (s *Store) stashUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		if err != nil {
 			return "", err
 		}
+		// A reorder from an older client may not include recently backfilled hashes.
+		var current []model.StashItem
+		if err := json.Unmarshal([]byte(items), &current); err != nil {
+			return "", err
+		}
+		known := map[string]string{}
+		for _, it := range current {
+			if it.IconHash != "" {
+				known[it.URL] = it.IconHash
+			}
+		}
+		for i, it := range norm {
+			if it.IconHash == "" {
+				norm[i].IconHash = known[it.URL]
+			}
+		}
 		body, _ := json.Marshal(norm)
 		items = string(body)
 	}
@@ -135,7 +194,7 @@ func (s *Store) stashUpdate(ctx context.Context, tx *sql.Tx, op model.Op) (model
 		return "", err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE stashes SET name = ?, items = ?, updated_at = ?, version = ? WHERE id = ?`,
-		name, items, s.nowMs(), version, op.ID)
+		name, items, updated, version, op.ID)
 	if err != nil {
 		return "", err
 	}

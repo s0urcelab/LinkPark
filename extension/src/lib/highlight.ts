@@ -1,13 +1,15 @@
+import { keywords } from './search.ts'
+
 export interface Segment {
   text: string
   match: boolean
 }
 
-/** Splits `text` around every case-insensitive occurrence of the trimmed query. */
-export function splitMatches(text: string, query: string): Segment[] {
-  const q = query.trim()
-  if (!q) return [{ text, match: false }]
-  const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+/** Splits `text` around every case-insensitive occurrence of each literal keyword. */
+export function splitMatches(text: string, query: string, phrase = false): Segment[] {
+  const terms = phrase ? [query.trim()].filter(Boolean) : keywords(query).sort((a, b) => b.length - a.length)
+  if (!terms.length) return [{ text, match: false }]
+  const re = new RegExp(terms.map((q) => q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi')
   const out: Segment[] = []
   let last = 0
   for (const m of text.matchAll(re)) {

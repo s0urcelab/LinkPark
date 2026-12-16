@@ -2,10 +2,17 @@ import { api } from '../lib/api'
 import { captureIcon, usableFavicon } from '../lib/favicon'
 import { iconKeys, pruneIcons } from '../lib/iconDb'
 import { download, ensureUploaded, parallel } from '../lib/iconTransfer'
-import { makeUpdateOp } from '../lib/ops'
-import { getItem, isConfigured, setItem, type IconCandidate } from '../lib/storage'
+import { makeStashUpdateOp, makeUpdateOp } from '../lib/ops'
+import { getItem, isConfigured, setItem, stashIconKey, type IconCandidate } from '../lib/storage'
 import { BATCH_SIZE, type SyncEngine } from '../lib/sync'
-import type { Bookmark, Settings } from '../lib/types'
+import type { Bookmark, Cache, Op, Settings, StashItem, StashUpdatePayload } from '../lib/types'
+
+// Stash candidates follow a URL across moves; bookmark candidates retain their ID guard.
+const key = (c: IconCandidate) => c.stash ? stashIconKey(c.url, c.expected) : 'bookmark:' + c.url
+
+function links(cache: Cache) {
+  return [...Object.values(cache.bookmarks), ...Object.values(cache.stashes ?? {}).flatMap(s => s.items)]
+}
 
 export function createIconSync(engine: SyncEngine) {
   let generation = 0
@@ -18,9 +25,9 @@ export function createIconSync(engine: SyncEngine) {
     await engine.withLock(async () => {
       if (epoch !== generation) return
       const current = await getItem('iconCandidates')
-      const byUrl = new Map(current.map(c => [c.url, c]))
+      const byUrl = new Map(current.map(c => [key(c), c]))
       for (const item of items) {
-        if (!onlyMissing || !byUrl.has(item.url)) byUrl.set(item.url, item)
+        if (!onlyMissing || !byUrl.has(key(item))) byUrl.set(key(item), item)
       }
       await setItem('iconCandidates', [...byUrl.values()])
     })
@@ -34,6 +41,26 @@ export function createIconSync(engine: SyncEngine) {
     schedule()
   }
 
+  async function captureStash(items: StashItem[], sources: Map<string, string | undefined>) {
+    const epoch = generation
+    const found: IconCandidate[] = []
+    const unique = new Map<string, StashItem[]>()
+    for (const item of items) {
+      if (!unique.has(item.url)) unique.set(item.url, [])
+      unique.get(item.url)!.push(item)
+    }
+    await parallel([...unique], async ([url, matches]) => {
+      if (epoch !== generation) return
+      const hash = await captureIcon(url, sources.get(url)).catch(() => undefined)
+      if (!hash) return
+      for (const { iconHash } of matches) {
+        if (hash !== iconHash) found.push({ stash: true, url, hash, expected: iconHash || '' })
+      }
+    })
+    await remember(found, epoch)
+    if (found.length) void schedule()
+  }
+
   async function publish(settings: Settings, epoch: number) {
     const candidates = await getItem('iconCandidates')
     if (!candidates.length || epoch !== generation) return
@@ -44,9 +71,26 @@ export function createIconSync(engine: SyncEngine) {
     const byUrl = new Map(Object.values(cache.bookmarks).map(b => [b.url, b]))
     const editing = new Set(pending.filter(op => op.entity === 'bookmark').map(op => op.id))
     const finished = new Set<IconCandidate>()
-    const updates = []
+    const updates: { c: IconCandidate; id: string }[] = []
+    const groups = new Map<string, Set<string>>()
+    for (const s of Object.values(cache.stashes ?? {})) {
+      for (const item of s.items) {
+        const k = stashIconKey(item.url, item.iconHash)
+        if (!groups.has(k)) groups.set(k, new Set())
+        groups.get(k)!.add(s.id)
+      }
+    }
+    const editingStash = new Set(pending.flatMap(op => op.entity === 'stash' && op.type !== 'delete'
+      ? op.payload.items?.map(i => i.url) ?? [] : []))
     for (const c of candidates) {
       if (c.minVersion && cache.version < c.minVersion) continue
+      if (c.stash) {
+        if (editingStash.has(c.url)) continue
+        const ids = groups.get(key(c))
+        if (!ids) finished.add(c)
+        else for (const id of ids) updates.push({ c, id })
+        continue
+      }
       const b = byUrl.get(c.url)
       if (editing.has(c.id ?? b?.id ?? '')) continue
       if (!b || (c.id && c.id !== b.id) || (b.iconHash || '') !== c.expected || b.iconHash === c.hash) {
@@ -58,21 +102,41 @@ export function createIconSync(engine: SyncEngine) {
     if (epoch !== generation) return
     const ready = await ensureUploaded(settings, updates.map(({ c }) => c.hash))
     const confirmed = updates.filter(({ c }) => ready.has(c.hash))
-    for (let i = 0; i < confirmed.length; i += BATCH_SIZE) {
-      if (epoch !== generation) return
-      const batch = confirmed.slice(i, i + BATCH_SIZE)
-      await api.postOps(settings, batch.map(({ c, id }) => makeUpdateOp(id, {
-        iconHash: c.hash, expectedIconHash: c.expected, expectedUrl: c.url,
-      })))
-      for (const { c } of batch) finished.add(c)
+    const ops: Op[] = []
+    const patches = new Map<string, NonNullable<StashUpdatePayload['icons']>>()
+    for (const { c, id } of confirmed) {
+      if (c.stash) {
+        if (!patches.has(id)) patches.set(id, [])
+        patches.get(id)!.push({ url: c.url, expectedIconHash: c.expected, iconHash: c.hash })
+      } else {
+        ops.push(makeUpdateOp(id, { iconHash: c.hash, expectedIconHash: c.expected, expectedUrl: c.url }))
+      }
+      finished.add(c)
     }
+    for (const [id, icons] of patches) ops.push(makeStashUpdateOp(id, { icons }))
+    // A single stash patch can contain 1000 URLs. Limit bytes as well as op count.
+    let batch: Op[] = []
+    let bytes = 0
+    for (const op of ops) {
+      const size = new Blob([JSON.stringify(op)]).size
+      if (batch.length && (batch.length >= BATCH_SIZE || bytes + size > (12 << 20))) {
+        if (epoch !== generation) return
+        await api.postOps(settings, batch)
+        batch = []
+        bytes = 0
+      }
+      batch.push(op)
+      bytes += size
+    }
+    if (epoch !== generation) return
+    if (batch.length) await api.postOps(settings, batch)
     // Never drop a newer capture made while the network requests were in flight.
-    const done = new Map([...finished].map(c => [c.url, c]))
+    const done = new Map([...finished].map(c => [key(c), c]))
     await engine.withLock(async () => {
       if (epoch !== generation) return
       const current = await getItem('iconCandidates')
       await setItem('iconCandidates', current.filter(c => {
-        const old = done.get(c.url)
+        const old = done.get(key(c))
         return !old || old.hash !== c.hash || old.id !== c.id || old.expected !== c.expected
       }))
     })
@@ -82,8 +146,9 @@ export function createIconSync(engine: SyncEngine) {
   async function reconcile(epoch: number) {
     const settings = await getItem('settings')
     if (!isConfigured(settings) || (await getItem('syncState')).status !== 'idle') return
-    const bookmarks = Object.values((await getItem('cache')).bookmarks)
-    const keep = new Set(bookmarks.flatMap(b => b.iconHash ? [b.iconHash] : []))
+    const cache = await getItem('cache')
+    const bookmarks = Object.values(cache.bookmarks)
+    const keep = new Set(links(cache).flatMap(b => b.iconHash ? [b.iconHash] : []))
     const local = new Set(await iconKeys())
     if (epoch !== generation) return
     const missing = [...keep].filter(h => !local.has(h))
@@ -95,13 +160,22 @@ export function createIconSync(engine: SyncEngine) {
     const day = 86400000
     const maintenance = Date.now() - (await getItem('iconMaintenance')).at > day
     if (maintenance) {
-      const known = new Set((await getItem('iconCandidates')).map(c => c.url))
-      const legacy = bookmarks.filter(b => !b.iconHash && !known.has(b.url))
+      const known = new Set((await getItem('iconCandidates')).map(key))
+      const legacy = bookmarks.filter(b => !b.iconHash && !known.has('bookmark:' + b.url))
       const found: IconCandidate[] = []
       await parallel(legacy, async b => {
         if (epoch !== generation) return
         const hash = await captureIcon(b.url, usableFavicon(b.favicon)).catch(() => undefined)
         if (hash) found.push({ id: b.id, url: b.url, hash, expected: '' })
+      })
+      const available = new Map(links(cache).filter(i => i.iconHash).map(i => [i.url, i.iconHash]))
+      for (const c of found) available.set(c.url, c.hash)
+      const missingUrls = new Set(Object.values(cache.stashes ?? {}).flatMap(s =>
+        s.items.filter(i => !i.iconHash && !known.has(stashIconKey(i.url))).map(i => i.url)))
+      await parallel([...missingUrls], async url => {
+        if (epoch !== generation) return
+        const hash = available.get(url) || await captureIcon(url).catch(() => undefined)
+        if (hash) found.push({ stash: true, url, hash, expected: '' })
       })
       await remember(found, epoch, true)
       if (found.length) requested = true
@@ -109,7 +183,11 @@ export function createIconSync(engine: SyncEngine) {
     await Promise.all([downloads, publishing])
     if (maintenance && epoch === generation) {
       for (const c of await getItem('iconCandidates')) keep.add(c.hash)
-      for (const b of Object.values((await getItem('cache')).bookmarks)) if (b.iconHash) keep.add(b.iconHash)
+      for (const b of links(await getItem('cache'))) if (b.iconHash) keep.add(b.iconHash)
+      for (const op of [...await getItem('outbox'), ...(await getItem('failed')).flatMap(f => f.ops)]) {
+        if (op.entity !== 'stash' || op.type === 'delete') continue
+        for (const item of op.payload.items ?? []) if (item.iconHash) keep.add(item.iconHash)
+      }
       await pruneIcons(keep)
       if (epoch === generation) await setItem('iconMaintenance', { at: Date.now() })
     }
@@ -140,5 +218,5 @@ export function createIconSync(engine: SyncEngine) {
     return (items: IconCandidate[]) => remember(items, epoch, true)
   }
 
-  return { schedule, reset, importWriter, capture }
+  return { schedule, reset, importWriter, capture, captureStash, remember }
 }

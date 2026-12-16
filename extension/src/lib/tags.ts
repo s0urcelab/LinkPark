@@ -88,12 +88,12 @@ export function buildTagList(bookmarks: { tags: string[] }[], meta: Record<strin
  * Tags that narrow the current results further: present in them but not selected, in
  * user order, counted within the results. Tags with no overlap are never offered.
  */
-export function relatedTags(results: { tags: string[] }[], selected: string[], list: TagInfo[]): TagInfo[] {
+export function relatedTags(results: { tags: string[] }[], selected: string[], list: TagInfo[], includeUniversal = false): TagInfo[] {
   const sel = new Set(selected.map(tagKey))
   const counts = new Map<string, number>()
   for (const b of results) {
     if (!b.tags.length) counts.set(UNTAGGED, (counts.get(UNTAGGED) ?? 0) + 1)
     for (const t of b.tags) counts.set(tagKey(t), (counts.get(tagKey(t)) ?? 0) + 1)
   }
-  return list.filter((t) => !sel.has(t.key) && counts.has(t.key)).map((t) => ({ ...t, count: counts.get(t.key)! }))
+  return list.filter((t) => !sel.has(t.key) && counts.has(t.key) && (includeUniversal || counts.get(t.key)! < results.length)).map((t) => ({ ...t, count: counts.get(t.key)! }))
 }

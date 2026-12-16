@@ -1,5 +1,6 @@
 import { usableFavicon } from './favicon'
 import { rankBetween, rankSequence } from './rank'
+import { MAX_STASH_ITEMS } from './stash'
 import { normalizeTag, normalizeTags, tagKey, UNTAGGED } from './tags'
 import type { ImportItem, StashItem, TagMeta } from './types'
 
@@ -26,7 +27,7 @@ export interface ImportTagDraft {
 /** A folder sent to the stash instead of being imported; named after the folder. */
 export interface ImportStashDraft {
   name: string
-  items: StashItem[]
+  items: (StashItem & { favicon?: string })[]
 }
 
 export interface ImportPlan {
@@ -46,9 +47,6 @@ export interface FolderNode {
   count: number
   children: FolderNode[]
 }
-
-/** Server limit per stash; bigger folders are split into numbered groups. */
-const MAX_STASH_ITEMS = 1000
 
 /** The server replaces non-positive timestamps with "now", so the oldest usable value is 1. */
 const OLDEST = 1
@@ -119,10 +117,13 @@ export function flattenTree(roots: TreeNode[], stashKeys: ReadonlySet<string> = 
 }
 
 function stashGroups(folder: TreeNode): ImportStashDraft[] {
-  const links: StashItem[] = []
+  const links: ImportStashDraft['items'] = []
   const collect = (node: TreeNode) => {
     if (node.url) {
-      if (isWebUrl(node.url)) links.push({ url: node.url, title: (node.title || node.url).trim() })
+      if (isWebUrl(node.url)) {
+        const icon = usableFavicon(node.favicon)
+        links.push({ url: node.url, title: (node.title || node.url).trim(), ...(icon && { favicon: icon }) })
+      }
     } else node.children?.forEach(collect)
   }
   collect(folder)

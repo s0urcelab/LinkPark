@@ -27,6 +27,7 @@ export interface TagMeta {
 }
 
 export interface StashItem {
+  iconHash?: string
   url: string
   title: string
 }
@@ -82,6 +83,7 @@ export interface StashCreatePayload {
 }
 
 export interface StashUpdatePayload {
+  icons?: { url: string; expectedIconHash: string; iconHash: string }[]
   name?: string
   items?: StashItem[]
 }

@@ -23,7 +23,7 @@ export function omniboxResult(bookmarks: Bookmark[], query: string, sort: SortKe
   const q = query.trim()
   // Visit order needs history. Without it the popup falls back to recently added.
   const effective: SortKey = sort === 'visits' && visits === undefined ? 'added' : sort
-  const ranked = dedupeUrls(sortBookmarks(filterBookmarks(bookmarks, q, []), effective, visits))
+  const ranked = dedupeUrls(sortBookmarks(filterBookmarks(bookmarks, q, []), effective, visits, q))
 
   if (!q) {
     return {

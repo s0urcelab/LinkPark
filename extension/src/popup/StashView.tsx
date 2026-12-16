@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react'
+import { ContextMenu, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { useRowDrag } from '../components/useDragReorder'
 import { Favicon } from '../components/Favicon'
 import { Highlight } from '../components/Highlight'
-import { ArchiveIcon, ChevronRightIcon, EditIcon, ExternalLinkIcon, StarIcon, TrashIcon, XIcon } from '../components/icons'
+import { ArchiveIcon, ChevronRightIcon, EditIcon, ExternalLinkIcon, StarIcon, TrashIcon } from '../components/icons'
 import { send } from '../lib/messages'
 import { makeDeleteOp, makeStashUpdateOp } from '../lib/ops'
-import { defaultStashName, filterStashes, stashLabel, TABS_PERMISSION } from '../lib/stash'
+import { defaultStashName, filterStashes, MAX_STASH_ITEMS, stashLabel, TABS_PERMISSION } from '../lib/stash'
+import { stashIconKey } from '../lib/storage'
 import type { Stash, StashItem } from '../lib/types'
+import { LinkMenu, linkButtonProps } from './LinkActions'
 import { Toolbar } from './Toolbar'
 
 interface Props {
   stashes: Stash[]
+  stashIcons: Map<string, string>
   query: string
   /** URLs that are already bookmarked. */
   saved: Set<string>
@@ -20,10 +24,44 @@ interface Props {
   notify(msg: string): void
 }
 
-export function StashView({ stashes, query, saved, open, onToggle, notify }: Props) {
+function removeItemOp(stash: Stash, index: number) {
+  const items = stash.items.filter((_, i) => i !== index)
+  return items.length ? makeStashUpdateOp(stash.id, { items }) : makeDeleteOp(stash.id, 'stash')
+}
+
+export function StashView({ stashes, stashIcons, query, saved, open, onToggle, notify }: Props) {
   const [busy, setBusy] = useState(false)
   const searching = query.trim() !== ''
   const matches = useMemo(() => filterStashes(stashes, query), [stashes, query])
+
+  const drag = useRowDrag<StashItem>(async (from, targetId, slot) => {
+    const target = stashes.find((s) => s.id === targetId)
+    const source = stashes.find((s) => s.id === from.group)
+    const item = source?.items[from.index]
+    if (!target || !source || !item || item.url !== from.item.url || item.title !== from.item.title) {
+      return notify('暂存条目已变更，请重新拖动')
+    }
+    const sameGroup = source.id === target.id
+    if (!sameGroup && target.items.length >= MAX_STASH_ITEMS) return notify(`目标组已满（最多 ${MAX_STASH_ITEMS} 条）`)
+    const items = [...target.items]
+    if (sameGroup) {
+      // Removing the original shifts all later insertion slots left by one.
+      if (slot > from.index) slot--
+      if (slot === from.index) return
+      items.splice(from.index, 1)
+    }
+    items.splice(slot, 0, item)
+    // Queue the destination first so a cross-group move adds before removing.
+    const ops = [makeStashUpdateOp(target.id, { items })]
+    if (!sameGroup) ops.push(removeItemOp(source, from.index))
+    try {
+      await send({ type: 'ops', ops })
+      if (sameGroup) return
+      notify(`已移至「${stashLabel(target)}」`)
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e))
+    }
+  })
 
   const stashWindow = async () => {
     // Request inside the click gesture. Chrome may close the popup while prompting;
@@ -66,6 +104,8 @@ export function StashView({ stashes, query, saved, open, onToggle, notify }: Pro
           <StashCard
             key={s.id}
             stash={s}
+            stashIcons={stashIcons}
+            drag={drag}
             hits={hits}
             query={query}
             saved={saved}
@@ -85,8 +125,10 @@ export function StashView({ stashes, query, saved, open, onToggle, notify }: Pro
   )
 }
 
-function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
+function StashCard({ stash: s, stashIcons, hits, query, saved, open, onToggle, notify, drag }: {
   stash: Stash
+  stashIcons: Props['stashIcons']
+  drag: ReturnType<typeof useRowDrag<StashItem>>
   /** Indices of the items to show. */
   hits: number[]
   query: string
@@ -112,6 +154,8 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
     return () => clearTimeout(t)
   }, [confirmDelete])
 
+  const selected = menuFor !== null ? s.items[menuFor] : undefined
+  const alreadySaved = !!selected && saved.has(selected.url)
   const partial = hits.length < s.items.length
 
   const openAll = () => {
@@ -125,16 +169,17 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
   }
 
   const removeItem = (index: number) => {
-    const items = s.items.filter((_, i) => i !== index)
-    // An empty group is deleted rather than left behind with no pages.
-    void send({ type: 'ops', ops: [items.length ? makeStashUpdateOp(s.id, { items }) : makeDeleteOp(s.id, 'stash')] })
+    void send({ type: 'ops', ops: [removeItemOp(s, index)] })
   }
+
+  // Pending images are display-only: reordering must not publish an unuploaded hash.
+  const iconFor = (item: StashItem) => stashIcons.get(stashIconKey(item.url, item.iconHash)) ?? item.iconHash
 
   const bookmarkItem = async (index: number) => {
     const item = s.items[index]
     if (!item) return
     try {
-      const res = await send({ type: 'add', url: item.url, title: item.title })
+      const res = await send({ type: 'add', url: item.url, title: item.title, iconHash: iconFor(item) })
       if (res.status === 'unconfigured') return
       removeItem(index)
       notify(res.status === 'exists' ? '该页面已收藏' : '已收藏')
@@ -153,7 +198,10 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
   const hoverOnly = 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
 
   return (
-    <li className="overflow-hidden rounded-lg border border-sage bg-white dark:border-zinc-800 dark:bg-zinc-900">
+    <li
+      className={`overflow-hidden rounded-lg border border-sage bg-white dark:border-zinc-800 dark:bg-zinc-900 ${drag.groupClass(s.id)}`}
+      {...drag.groupProps(s.id, s.items.length)}
+    >
       <div
         className={`group flex items-center gap-1.5 py-1.5 pr-2 pl-1.5 ${open ? 'border-b border-sage bg-sage/40 dark:border-zinc-800 dark:bg-zinc-800/40' : ''}`}
       >
@@ -180,7 +228,7 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
             >
               <ChevronRightIcon width={14} height={14} className={`shrink-0 text-charcoal/40 transition dark:text-zinc-500 ${open ? 'rotate-90' : ''}`} />
               <span className="truncate text-sm leading-normal font-medium text-forest dark:text-zinc-100">
-                <Highlight text={stashLabel(s)} query={query} />
+                <Highlight phrase text={stashLabel(s)} query={query} />
               </span>
               <span className="shrink-0 text-xs leading-none text-charcoal/45 dark:text-zinc-500">{partial ? `${hits.length}/${s.items.length}` : s.items.length}</span>
             </button>
@@ -227,73 +275,71 @@ function StashCard({ stash: s, hits, query, saved, open, onToggle, notify }: {
             >
               {hits.map((i) => {
                 const it = s.items[i]
-                return <StashRow key={`${i}-${it.url}`} item={it} index={i} query={query} />
+                return (
+                  <StashRow
+                    key={`${i}-${it.url}`}
+                    item={it}
+                    notify={notify}
+                    iconHash={iconFor(it)}
+                    index={i}
+                    query={query}
+                    rowProps={drag.rowProps(s.id, i, it)}
+                    rowClass={drag.rowClass(s.id, i)}
+                  />
+                )
               })}
             </ul>
           </ContextMenuTrigger>
-          <StashItemMenu
-            item={menuFor !== null ? s.items[menuFor] : undefined}
-            saved={menuFor !== null && saved.has(s.items[menuFor]?.url ?? '')}
-            onBookmark={() => {
-              // Read the ref: closing the menu clears `menuFor` before this runs.
-              const index = menuForRef.current
-              const item = index !== null ? s.items[index] : undefined
-              if (index !== null && item && !saved.has(item.url)) void bookmarkItem(index)
+          <LinkMenu
+            item={selected && menuFor !== null ? { ...selected, index: menuFor } : undefined}
+            notify={notify}
+            deleteTitle="删除这个暂存条目？"
+            onDelete={({ index, url, title }) => {
+              const current = s.items[index]
+              if (!current || current.url !== url || current.title !== title) return notify('暂存条目已变更，请重新选择')
+              removeItem(index)
             }}
-            onRemove={() => {
-              const index = menuForRef.current
-              if (index !== null) removeItem(index)
-            }}
-          />
+          >
+            <ContextMenuItem
+              disabled={!selected || alreadySaved}
+              onSelect={() => {
+                const index = menuForRef.current
+                if (index !== null && selected && !alreadySaved) void bookmarkItem(index)
+              }}
+            >
+              <StarIcon className={alreadySaved ? 'text-amber-500' : undefined} fill={alreadySaved ? 'currentColor' : 'none'} />
+              {alreadySaved ? '已收藏' : '收藏'}
+            </ContextMenuItem>
+          </LinkMenu>
         </ContextMenu>
       )}
     </li>
   )
 }
 
-function StashItemMenu({ item, saved, onBookmark, onRemove }: { item?: StashItem; saved: boolean; onBookmark(): void; onRemove(): void }) {
+function StashRow({ notify, item, iconHash, index, query, rowProps, rowClass }: {
+  notify(msg: string): void
+  item: StashItem
+  iconHash?: string
+  index: number
+  query: string
+  rowProps: HTMLAttributes<HTMLElement>
+  rowClass: string
+}) {
   return (
-    <ContextMenuContent className="w-36">
-      <ContextMenuItem disabled={!item || saved} onSelect={onBookmark}>
-        <StarIcon className={saved ? 'text-amber-500' : undefined} fill={saved ? 'currentColor' : 'none'} />
-        {saved ? '已收藏' : '收藏'}
-      </ContextMenuItem>
-      <ContextMenuItem disabled={!item} onSelect={onRemove}>
-        <XIcon />
-        移除
-      </ContextMenuItem>
-    </ContextMenuContent>
-  )
-}
-
-function StashRow({ item, index, query }: { item: StashItem; index: number; query: string }) {
-  const open = (e: MouseEvent) => {
-    // `auxclick` also fires for the right button, which belongs to the context menu.
-    if (e.button !== 0 && e.button !== 1) return
-    const background = e.ctrlKey || e.metaKey || e.button === 1
-    void chrome.tabs.create({ url: item.url, active: !background })
-    if (!background) window.close()
-  }
-
-  const openMenuFromKeyboard = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
-    e.preventDefault()
-    const r = e.currentTarget.getBoundingClientRect()
-    e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 24, clientY: r.top + r.height / 2 }))
-  }
-
-  return (
-    <li data-stash-index={index} className="hover-row flex items-center gap-2.5 rounded-md px-2 py-1.5">
-      <Favicon url={item.url} size={16} />
+    <li
+      data-stash-index={index}
+      {...rowProps}
+      className={`hover-row flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}
+    >
+      <Favicon url={item.url} iconHash={iconHash} size={16} />
       <button
-        className="flex min-w-0 flex-1 items-center self-stretch text-left"
-        onClick={open}
-        onAuxClick={open}
-        onKeyDown={openMenuFromKeyboard}
+        className="row-link flex min-w-0 flex-1 items-center self-stretch text-left"
+        {...linkButtonProps(item.url, notify)}
         title={`${item.title}\n${item.url}`}
       >
         <span className="min-w-0 truncate text-sm leading-normal">
-          <Highlight text={item.title || item.url} query={query} />
+          <Highlight phrase text={item.title || item.url} query={query} />
         </span>
       </button>
     </li>

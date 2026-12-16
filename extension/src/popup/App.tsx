@@ -13,8 +13,11 @@ import { buildTagList, relatedTags, tagKey } from '../lib/tags'
 import { BookmarkItem } from './BookmarkItem'
 import { BookmarkMenu } from './BookmarkMenu'
 import { SortMenu } from './SortMenu'
+import { stashIconKey } from '../lib/storage'
 import { StashView } from './StashView'
-import { TagBar } from './TagBar'
+import { tagToken } from '../lib/search'
+import { openLink } from './LinkActions'
+import { SelectedTags, TagBar } from './TagBar'
 import { Toolbar } from './Toolbar'
 
 const SAVE_DELAY_MS = 150
@@ -30,6 +33,8 @@ export function App() {
   const [tab, setTab] = useState<PopupTab>('all')
   const [queries, setQueries] = useState<Record<PopupTab, string>>({ all: '', stash: '' })
   const [selected, setSelected] = useState<string[]>([])
+  const [cursor, setCursor] = useState(-1)
+  const [manualSearch, setManualSearch] = useState(false)
   const [stashOpen, setStashOpen] = useState<string[]>([])
   const [editing, setEditing] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -58,6 +63,7 @@ export function App() {
       setTab(s.tab === 'stash' ? 'stash' : 'all')
       setQueries({ all: s.queries?.all ?? '', stash: s.queries?.stash ?? '' })
       setSelected(s.tags)
+      setManualSearch(!!s.manualSearch)
       setStashOpen(s.stashOpen)
       scrollTop.current = s.scrollTop
       pendingScroll.current = s.scrollTop
@@ -74,23 +80,41 @@ export function App() {
   const state = useMemo(() => (cache && outbox ? buildState(cache, outbox) : { bookmarks: [], stashes: [], tags: {} }), [cache, outbox])
   const view = useMemo(() => {
     if (!candidates?.length) return state.bookmarks
-    const byUrl = new Map(candidates.map(c => [c.url, c]))
+    const byUrl = new Map(candidates.filter(c => !c.stash).map(c => [c.url, c]))
     return state.bookmarks.map(b => {
       const c = byUrl.get(b.url)
       return c && (!c.id || c.id === b.id) && (b.iconHash || '') === c.expected ? { ...b, iconHash: c.hash } : b
     })
   }, [state.bookmarks, candidates])
+  const stashIcons = useMemo(() => new Map(candidates?.filter(c => c.stash).map(c => [stashIconKey(c.url, c.expected), c.hash])), [candidates])
   const tags = useMemo(() => buildTagList(view, state.tags), [view, state.tags])
   const tagNames = useMemo(() => tags.filter((t) => !t.virtual).map((t) => t.name), [tags])
   const query = queries[tab]
-  const filtered = useMemo(() => filterBookmarks(view, queries.all, selected), [view, queries.all, selected])
-  const related = useMemo(() => (selected.length ? relatedTags(filtered, selected, tags) : []), [filtered, selected, tags])
+  const token = tagToken(queries.all)
+  const search = (token?.prefix ?? queries.all).trim()
+  const filtering = !!search || selected.length > 0
+  const globalMatches = useMemo(() => filterBookmarks(view, search, []), [view, search])
+  const filtered = useMemo(() => filterBookmarks(globalMatches, '', selected), [globalMatches, selected])
+  const completing = !!token
+  const related = useMemo(() => filtering ? relatedTags(filtered, selected, tags, completing) : tags,
+    [filtering, filtered, selected, tags, completing])
+  const suggestions = token ? related.filter((t) => tagKey(t.label).includes(token.term)) : []
+  const activeIndex = Math.min(Math.max(cursor, 0), suggestions.length - 1)
+  const extra = globalMatches.length - filtered.length
 
   const sort = prefs?.sort ?? 'default'
   const { visits, granted: historyGranted } = useVisitCounts(tab === 'all' && sort === 'visits')
   const needsHistory = sort === 'visits' && historyGranted === false
   const effectiveSort: SortKey = needsHistory ? 'added' : sort
-  const sorted = useMemo(() => sortBookmarks(filtered, effectiveSort, visits), [filtered, effectiveSort, visits])
+  const relevance = !!search && effectiveSort === 'default' && !manualSearch
+  const sorted = useMemo(() => sortBookmarks(filtered, effectiveSort, visits, relevance ? search : ''),
+    [filtered, effectiveSort, visits, relevance, search])
+  const resultIndex = Math.min(cursor, sorted.length - 1)
+  useLayoutEffect(() => {
+    if (tab !== 'all' || cursor < 0) return
+    const row = completing ? document.getElementById(`suggestion-${activeIndex}`) : listRef.current?.children[resultIndex]
+    row?.scrollIntoView({ block: 'nearest' })
+  }, [tab, cursor, completing, activeIndex, resultIndex])
   // Row the shared list menu acts on, resolved now that the order is known.
   const menuTarget = useMemo(() => sorted.find((b) => b.id === menuFor), [sorted, menuFor])
   // Visit-ordered lists reshuffle once history loads; restore scroll only after that.
@@ -100,7 +124,7 @@ export function App() {
 
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const latest = useRef<Omit<PopupState, 'scrollTop'>>({ tab: 'all', queries: { all: '', stash: '' }, tags: [], stashOpen: [] })
-  latest.current = { tab, queries, tags: selected, stashOpen }
+  latest.current = { tab, queries, tags: selected, stashOpen, manualSearch }
   // Scrolling doesn't re-render, so read the live scroll ref at save time.
   const persist = () => void setItem('popupState', { ...latest.current, scrollTop: scrollTop.current })
 
@@ -110,7 +134,7 @@ export function App() {
     saveTimer.current = setTimeout(persist, SAVE_DELAY_MS)
   }
 
-  useEffect(scheduleSave, [tab, queries, selected, stashOpen, restored])
+  useEffect(scheduleSave, [tab, queries, selected, stashOpen, manualSearch, restored])
 
   useEffect(() => {
     // The popup can close at any moment; flush on hide as a best effort.
@@ -139,6 +163,7 @@ export function App() {
 
   /** User-initiated changes to the result set start from the top again. */
   const resetPosition = () => {
+    setCursor(-1)
     pendingScroll.current = null
     scrollTop.current = 0
     if (listRef.current) listRef.current.scrollTop = 0
@@ -148,11 +173,13 @@ export function App() {
     // Coming back to the list restores where it was left.
     if (next === 'all' && tab !== 'all') pendingScroll.current = scrollTop.current
     setEditing(null)
+    setCursor(-1)
     setTab(next)
     searchRef.current?.focus()
   }
 
   const updateQuery = (q: string) => {
+    if (tab === 'all' && !q.trim()) setManualSearch(false)
     setQueries((qs) => ({ ...qs, [tab]: q }))
     if (tab === 'all') resetPosition()
   }
@@ -169,7 +196,9 @@ export function App() {
     void setItem('prefs', { sort, ...prefs, compact: !compact })
   }
 
-  const changeSort = async (key: SortKey) => {
+  const changeSort = async (choice: SortKey | 'relevance') => {
+    setManualSearch(!!search && choice === 'default')
+    const key = choice === 'relevance' ? 'default' : choice
     // Request first so it runs inside the click gesture; the popup may close while
     // Chrome shows the prompt, so persist the choice before awaiting the answer.
     const request = key === 'visits' ? chrome.permissions.request(HISTORY_PERMISSION) : null
@@ -187,7 +216,11 @@ export function App() {
     setSelected((s) => (s.every((t) => keys.has(tagKey(t))) ? s : s.filter((t) => keys.has(tagKey(t)))))
   }, [tags, cache, outbox, restored])
 
-  const showTag = (t: string) => updateSelected((s) => (s.some((x) => tagKey(x) === tagKey(t)) ? s : [...s, t]))
+  const showTag = (name: string) => {
+    if (token) updateQuery(token.prefix ? `${token.prefix} ` : '')
+    updateSelected((prev) => prev.some((t) => tagKey(t) === tagKey(name)) ? prev : [...prev, name])
+    searchRef.current?.focus()
+  }
 
   const pending = useMemo(() => new Set(outbox?.filter((o) => o.entity === 'bookmark').map((o) => o.id)), [outbox])
   const byId = useMemo(() => new Map(view.map((b) => [b.id, b])), [view])
@@ -198,7 +231,7 @@ export function App() {
       const rank = rankBetween(prev && byId.get(prev)?.rank, next && byId.get(next)?.rank)
       void send({ type: 'ops', ops: [makeUpdateOp(id, { rank })] })
     },
-    effectiveSort === 'default' && editing === null,
+    effectiveSort === 'default' && !relevance && !completing && editing === null,
   )
 
   if (!cache || !outbox || !settings || !prefs || !restored) return <div className="h-[560px] w-[380px]" />
@@ -221,36 +254,80 @@ export function App() {
   return (
     <div className="relative flex h-[560px] w-[380px] flex-col bg-white select-none dark:bg-zinc-900">
       <div className="flex items-center gap-1.5 px-3 pt-3">
-        <div className="relative min-w-0 flex-1">
-          <LeadIcon
-            width={15}
-            height={15}
-            className={`pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 ${inStash ? 'text-forest dark:text-mint' : 'text-charcoal/40 dark:text-zinc-500'}`}
-          />
-          <input
-            ref={searchRef}
-            className="input pr-8 pl-9"
-            placeholder={inStash ? '在暂存区中搜索' : '搜索书签标题、链接或标签'}
-            value={query}
-            onChange={(e) => updateQuery(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && query) {
-                e.preventDefault()
-                updateQuery('')
-              }
-            }}
-            autoFocus
-          />
-          {query && (
-            <button
-              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-charcoal/40 hover:bg-sage hover:text-charcoal dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
-              title="清空 (Esc)"
-              onClick={() => {
-                updateQuery('')
-                searchRef.current?.focus()
+        <div onClick={(e) => {
+          if (!(e.target as HTMLElement).closest('button, input')) searchRef.current?.focus()
+        }} className="input relative flex min-w-0 flex-1 items-center gap-2 px-2.5 focus-within:border-forest focus-within:ring-2 focus-within:ring-mint/50 dark:focus-within:border-mint dark:focus-within:ring-mint/20">
+          <LeadIcon width={15} height={15} className={`shrink-0 ${inStash ? 'text-forest dark:text-mint' : 'text-charcoal/40 dark:text-zinc-500'}`} />
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            {!inStash && <SelectedTags tags={tags} selected={selected} onRemove={(name) => {
+              updateSelected(selected.filter((t) => t !== name))
+              searchRef.current?.focus()
+            }} />}
+            <input
+              id="popup-search"
+              ref={searchRef}
+              className="min-w-24 flex-1 bg-transparent outline-none placeholder:text-charcoal/40 dark:placeholder:text-zinc-500"
+              aria-label={inStash ? '在暂存区中搜索' : '搜索书签，输入 # 选择标签'}
+              placeholder={inStash ? '在暂存区中搜索' : selected.length ? '输入关键词' : '搜索标题、链接或 #标签'}
+              value={query}
+              onFocus={(e) => {
+                if (!e.relatedTarget && !completing) e.currentTarget.select()
               }}
-            >
+              onChange={(e) => updateQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Escape') {
+                  if (query) updateQuery(!inStash && token ? token.prefix : '')
+                  else if (!inStash && selected.length) updateSelected([])
+                  else return
+                  e.preventDefault()
+                  return
+                }
+                if (inStash) return
+                if (e.key === 'Tab' && !e.shiftKey && !completing) {
+                  const firstTag = document.querySelector<HTMLButtonElement>('[data-tag-bar] button')
+                  if (firstTag) {
+                    e.preventDefault()
+                    firstTag.focus()
+                  }
+                }
+                if (e.key === 'Backspace' && !query && selected.length) {
+                  e.preventDefault()
+                  if (!e.repeat) updateSelected(selected.slice(0, -1))
+                }
+                const count = completing ? suggestions.length : sorted.length
+                if (!count) return
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  const from = completing ? activeIndex : resultIndex
+                  setCursor(e.key === 'ArrowDown' ? (from + 1) % count : from <= 0 ? count - 1 : from - 1)
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (e.repeat) return
+                  if (completing) showTag(suggestions[activeIndex].name)
+                  else void openLink(sorted[Math.max(0, resultIndex)].url, e.ctrlKey || e.metaKey ? 'background' : 'current', setToast)
+                }
+              }}
+              autoFocus
+            />
+          </div>
+          {!inStash && token && (
+            <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-48 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+              {suggestions.map((t, i) => (
+                <button key={t.key} id={`suggestion-${i}`} className={`hover-row flex w-full items-center justify-between rounded px-2 py-1.5 text-xs ${i === activeIndex ? 'bg-mint/30 dark:bg-mint/15' : ''}`} onClick={() => showTag(t.name)}>
+                  <span className="truncate">{t.label}</span><span className="opacity-60">{t.count}</span>
+                </button>
+              ))}
+              {!suggestions.length && <div className="p-2 text-xs opacity-70">没有匹配的标签，按 Esc 返回</div>}
+            </div>
+          )}
+          {(query || (!inStash && selected.length > 0)) && (
+            <button className="shrink-0 rounded p-1 text-charcoal/50 hover:bg-sage dark:text-zinc-400 dark:hover:bg-zinc-700" title={inStash ? '清空搜索' : '清空搜索和标签'} onClick={() => {
+              updateQuery('')
+              if (!inStash) updateSelected([])
+              searchRef.current?.focus()
+            }}>
               <XIcon width={12} height={12} />
             </button>
           )}
@@ -267,18 +344,14 @@ export function App() {
 
       {tab === 'all' && (
         <>
-          {tags.length > 0 && (
-            <div className="px-3 pt-2.5">
-              <TagBar tags={tags} related={related} selected={selected} onChange={updateSelected} />
-            </div>
-          )}
-          <Toolbar summary={queries.all.trim() || selected.length ? `找到 ${filtered.length} 个书签` : `${view.length} 个书签`}>
+          {!completing && <TagBar tags={related} filtering={filtering} onAdd={showTag} />}
+          <Toolbar summary={filtering ? `${filtered.length} 个结果 · 共 ${view.length} 个书签` : `${view.length} 个书签`}>
             {needsHistory && (
               <button className="tool-btn font-medium text-forest! dark:text-mint!" onClick={() => void changeSort('visits')}>
                 授权历史记录
               </button>
             )}
-            <SortMenu value={sort} onChange={(k) => void changeSort(k)} />
+            <SortMenu searching={!!search} value={relevance ? 'relevance' : sort} onChange={(k) => void changeSort(k)} />
             <span className="mx-0.5 h-3 w-px bg-sage dark:bg-zinc-700" />
             <button className="tool-btn px-1!" title={compact ? '切换到标准视图' : '切换到紧凑视图'} aria-pressed={compact} onClick={toggleCompact}>
               {compact ? <ComfortableIcon width={13} height={13} /> : <CompactIcon width={13} height={13} />}
@@ -321,20 +394,31 @@ export function App() {
                     key={b.id}
                     bookmark={b}
                     compact={compact}
-                    query={queries.all}
+                    query={search}
                     visits={effectiveSort === 'visits' ? (visits?.get(visitKey(b.url)) ?? 0) : undefined}
                     pending={pending.has(b.id)}
                     editing={editing === b.id}
                     allTags={tagNames}
                     onDone={() => setEditing(null)}
+                    notify={setToast}
                     onTagClick={showTag}
                     rowProps={reorder.rowProps(i)}
-                    rowClass={reorder.rowClass(i)}
+                    rowClass={`${reorder.rowClass(i)} ${!completing && i === resultIndex ? 'bg-mint/30 dark:bg-mint/15' : ''}`}
                   />
                 ))}
                 {filtered.length === 0 && (
                   <li className="py-16 text-center text-sm text-charcoal/40 dark:text-zinc-500">
                     {view.length === 0 ? '还没有书签，右键网页即可添加' : '没有匹配的书签'}
+                  </li>
+                )}
+                {search && extra > 0 && (
+                  <li className="py-3 text-center">
+                    <button className="text-xs text-forest hover:underline dark:text-mint" onClick={() => {
+                      updateSelected([])
+                      searchRef.current?.focus()
+                    }}>
+                      {filtered.length ? `清除标签，查看另外 ${extra} 个结果` : `在全部书签中搜索（${extra}）`}
+                    </button>
                   </li>
                 )}
               </ul>
@@ -353,6 +437,7 @@ export function App() {
       {tab === 'stash' && (
         <StashView
           stashes={state.stashes}
+          stashIcons={stashIcons}
           query={queries.stash}
           saved={new Set(view.map((b) => b.url))}
           open={new Set(stashOpen)}

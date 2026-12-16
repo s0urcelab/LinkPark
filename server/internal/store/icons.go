@@ -51,8 +51,8 @@ func (s *Store) PutIcon(ctx context.Context, hash string, data []byte) error {
 	defer tx.Rollback()
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO icons(hash, png, unreferenced_at)
-		VALUES (?, ?, CASE WHEN NOT EXISTS (SELECT 1 FROM bookmarks WHERE icon_hash = ? AND deleted_at IS NULL) THEN ? END)
-		ON CONFLICT(hash) DO UPDATE SET unreferenced_at = excluded.unreferenced_at`, hash, data, hash, s.nowMs())
+		VALUES (?, ?, CASE WHEN NOT EXISTS (SELECT 1 FROM bookmarks WHERE icon_hash = ? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM stash_icons WHERE hash = ?) THEN ? END)
+		ON CONFLICT(hash) DO UPDATE SET unreferenced_at = excluded.unreferenced_at`, hash, data, hash, hash, s.nowMs())
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (s *Store) MissingIcons(ctx context.Context, hashes []string) ([]string, er
 
 func (s *Store) PruneIcons(ctx context.Context) error {
 	now := s.now()
-	const orphan = ` NOT EXISTS (SELECT 1 FROM bookmarks WHERE icon_hash=icons.hash AND deleted_at IS NULL)`
+	const orphan = ` NOT EXISTS (SELECT 1 FROM bookmarks WHERE icon_hash=icons.hash AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM stash_icons WHERE hash=icons.hash)`
 	if _, err := s.db.ExecContext(ctx, `UPDATE icons SET unreferenced_at=? WHERE unreferenced_at IS NULL AND`+orphan, now.UnixMilli()); err != nil {
 		return err
 	}

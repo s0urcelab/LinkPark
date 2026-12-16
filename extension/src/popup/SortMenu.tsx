@@ -2,15 +2,17 @@ import { ChevronDownIcon, SortIcon } from '../components/icons'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import type { SortKey } from '../lib/ops'
 
-const OPTIONS: { key: SortKey; label: string; hint?: string }[] = [
+type Choice = SortKey | 'relevance'
+const OPTIONS: { key: Choice; label: string; hint?: string }[] = [
   { key: 'default', label: '默认', hint: '可拖拽调整顺序' },
   { key: 'added', label: '最近添加' },
   { key: 'visits', label: '访问频率', hint: '需授权读取历史记录' },
   { key: 'title', label: '名称' },
 ]
 
-export function SortMenu({ value, onChange }: { value: SortKey; onChange(key: SortKey): void }) {
-  const current = OPTIONS.find((o) => o.key === value) ?? OPTIONS[0]
+export function SortMenu({ value, searching, onChange }: { value: Choice; searching: boolean; onChange(key: Choice): void }) {
+  const options = searching ? [{ key: 'relevance' as const, label: '相关性', hint: '优先显示标题匹配' }, ...OPTIONS] : OPTIONS
+  const current = options.find((o) => o.key === value) ?? OPTIONS[0]
 
   return (
     <DropdownMenu>
@@ -25,8 +27,8 @@ export function SortMenu({ value, onChange }: { value: SortKey; onChange(key: So
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" collisionPadding={8} className="w-44">
-        <DropdownMenuRadioGroup value={value} onValueChange={(key) => onChange(key as SortKey)}>
-          {OPTIONS.map((o) => (
+        <DropdownMenuRadioGroup value={value} onValueChange={(key) => onChange(key as Choice)}>
+          {options.map((o) => (
             <DropdownMenuRadioItem key={o.key} value={o.key} className="group text-xs data-[state=checked]:bg-mint/30 dark:data-[state=checked]:bg-mint/10">
               <span className="min-w-0">
                 <span className="block group-data-[state=checked]:font-medium">{o.label}</span>

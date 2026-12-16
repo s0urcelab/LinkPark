@@ -101,7 +101,7 @@ Authorization: Bearer <token>
 }
 ```
 
-`items` 最多 1000 条。`name` 最长 200 字符。更新 payload 为可选的 `name` 和 `items`。
+`items` 最多 1000 条。`name` 最长 200 字符。条目可带与书签格式相同的 `iconHash`。更新时可发送 `name` 和 `items`，或单独发送 `icons: [{url, expectedIconHash, iconHash}]`（最多 1000 项）。仅补写 URL 和原哈希均匹配的条目，无图时原哈希为空串。补写不改变条目顺序和 `updated_at`，无匹配时返回 `ignored`。
 
 ## `GET /api/v1/bookmarks?since=<version>`
 

@@ -1,7 +1,9 @@
-import type { HTMLAttributes, KeyboardEvent, MouseEvent } from 'react'
+import type { HTMLAttributes } from 'react'
 import { Favicon } from '../components/Favicon'
 import { Highlight } from '../components/Highlight'
+import { matchDetails } from '../lib/search'
 import type { Bookmark } from '../lib/types'
+import { linkButtonProps } from './LinkActions'
 import { BookmarkEditor } from './BookmarkEditor'
 
 interface Props {
@@ -16,6 +18,7 @@ interface Props {
   /** This row's floating editor is open. */
   editing: boolean
   allTags: string[]
+  notify(msg: string): void
   onDone(): void
   onTagClick(tag: string): void
   /** Extra attributes (e.g. drag handlers) and classes for the row element. */
@@ -36,47 +39,32 @@ function hostname(url: string): string {
  * (see `App`), so a right-click anywhere in the list opens the same menu positioned at
  * the pointer, and no row can leak the browser's native menu.
  */
-export function BookmarkItem({ bookmark: b, pending, compact, visits, query, editing, allTags, onDone, onTagClick, rowProps, rowClass = '' }: Props) {
-  const open = (e: MouseEvent) => {
-    // `auxclick` also fires for the right button, which belongs to the context menu.
-    if (e.button !== 0 && e.button !== 1) return
-    const background = e.ctrlKey || e.metaKey || e.button === 1
-    void chrome.tabs.create({ url: b.url, active: !background })
-    if (!background) window.close()
-  }
+export function BookmarkItem({ bookmark: b, pending, compact, visits, query, editing, allTags, notify, onDone, onTagClick, rowProps, rowClass = '' }: Props) {
+  const link = linkButtonProps(b.url, notify)
 
-  /**
-   * Rows open by right-click, but the title button is the only focusable target, so
-   * forward the keyboard gestures (menu key / Shift+F10) as a synthetic right-click
-   * that bubbles up to the list's menu trigger.
-   */
-  const openMenuFromKeyboard = (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
-    e.preventDefault()
-    const r = e.currentTarget.getBoundingClientRect()
-    e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: r.left + 24, clientY: r.top + r.height / 2 }))
-  }
-
+  const details = query ? matchDetails(b, query) : null
   if (compact) {
+    const reason = details && [...details.tags.map((t) => `#${t}`), details.snippet].filter(Boolean).join(' · ')
     return (
       <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}>
         <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} size={16} />
         <button
-          className="flex min-w-0 flex-1 items-center self-stretch text-left"
-          onClick={open}
-          onAuxClick={open}
-          onKeyDown={openMenuFromKeyboard}
+          className="row-link flex min-w-0 flex-1 flex-col justify-center self-stretch text-left"
+          {...link}
           title={[b.title, b.url, visits !== undefined ? `访问 ${visits} 次` : ''].filter(Boolean).join('\n')}
         >
           <span className="min-w-0 truncate text-sm leading-normal">
             <Highlight text={b.title || b.url} query={query} />
           </span>
+          {reason && <span className="truncate text-xs text-charcoal/60 dark:text-zinc-400"><Highlight text={reason} query={query} /></span>}
         </button>
         {editing && <BookmarkEditor bookmark={b} allTags={allTags} onDone={onDone} />}
       </li>
     )
   }
 
+  const host = hostname(b.url)
+  const address = details?.urlTerms.some((term) => !host.toLowerCase().includes(term)) ? details.snippet : host
   return (
     <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
       {/* Same height as the title line (`text-sm` / `leading-normal`), so the icon centers on the glyphs instead of the top of the line box. */}
@@ -84,14 +72,14 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
         <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} />
       </div>
       <div className="min-w-0 flex-1">
-        <button className="block w-full text-left" onClick={open} onAuxClick={open} onKeyDown={openMenuFromKeyboard} title={b.url}>
+        <button className="row-link block w-full text-left" {...link} title={b.url}>
           <div className="truncate text-sm leading-normal font-medium">
             <Highlight text={b.title || b.url} query={query} />
           </div>
           <div className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-charcoal/50 dark:text-zinc-400">
             {pending && <span className="size-1.5 shrink-0 rounded-full bg-amber-500" title="待同步" />}
             <span className="truncate">
-              <Highlight text={hostname(b.url)} query={query} />
+              <Highlight text={address} query={query} />
             </span>
             {visits !== undefined && <span className="shrink-0">· 访问 {visits} 次</span>}
           </div>

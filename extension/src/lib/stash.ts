@@ -1,5 +1,8 @@
 import type { Stash, StashItem } from './types'
 
+/** Server limit per stash. */
+export const MAX_STASH_ITEMS = 1000
+
 /** Reading other tabs' URLs needs "tabs"; it's optional so installs don't warn about history access. */
 export const TABS_PERMISSION: chrome.permissions.Permissions = { permissions: ['tabs'] }
 

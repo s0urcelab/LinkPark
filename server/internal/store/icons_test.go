@@ -118,3 +118,52 @@ func TestIconRetention(t *testing.T) {
 	}
 	sweep(30, sql.ErrNoRows)
 }
+
+func TestStashIconPatchAndLifetime(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	hash, data := iconFixture(t)
+	apply := func(id string, kind model.OpType, payload any, want model.OpStatus) {
+		t.Helper()
+		res, _, err := s.ApplyOps(ctx, []model.Op{{OpID: id, ID: "s", Entity: model.EntityStash, Type: kind, Payload: mustJSON(payload)}})
+		if err != nil || res[0].Status != want {
+			t.Fatalf("%s: %v %v", id, res, err)
+		}
+	}
+	items := []model.StashItem{{URL: "b"}, {URL: "a"}, {URL: "a"}}
+	apply("create", model.OpCreate, model.StashCreatePayload{Items: items}, model.StatusApplied)
+	created := now.UnixMilli()
+	if err := s.PutIcon(ctx, hash, data); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	patch := model.StashUpdatePayload{Icons: []model.StashIconPatch{{URL: "a", Hash: hash}}}
+	apply("icons", model.OpUpdate, patch, model.StatusApplied)
+	apply("stale", model.OpUpdate, patch, model.StatusIgnored)
+	st := changes(t, s, 0).Stashes[0]
+	if st.UpdatedAt != created || st.Items[0].URL != "b" || st.Items[0].IconHash != "" || st.Items[1].IconHash != hash || st.Items[2].IconHash != hash {
+		t.Fatal(st)
+	}
+	items[0], items[1] = items[1], items[0]
+	apply("reorder", model.OpUpdate, model.StashUpdatePayload{Items: &items}, model.StatusApplied)
+	if changes(t, s, 0).Stashes[0].Items[0].IconHash != hash {
+		t.Fatal("lost icon during reorder")
+	}
+	sweep := func(days int, want error) {
+		t.Helper()
+		now = now.Add(time.Duration(days) * 24 * time.Hour)
+		if err := s.PruneIcons(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Icon(ctx, hash); !errors.Is(err, want) {
+			t.Fatalf("got %v want %v", err, want)
+		}
+	}
+	sweep(40, nil)
+	apply("delete", model.OpDelete, nil, model.StatusApplied)
+	sweep(0, nil)
+	sweep(29, nil)
+	sweep(1, sql.ErrNoRows)
+}

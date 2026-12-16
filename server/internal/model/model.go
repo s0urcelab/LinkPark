@@ -37,8 +37,9 @@ type TagMeta struct {
 }
 
 type StashItem struct {
-	URL   string `json:"url"`
-	Title string `json:"title"`
+	IconHash string `json:"iconHash,omitempty"`
+	URL      string `json:"url"`
+	Title    string `json:"title"`
 }
 
 // Stash is one batch of tabs saved together; items keep the original tab order.
@@ -115,9 +116,16 @@ type StashCreatePayload struct {
 	CreatedAt int64       `json:"created_at"`
 }
 
+type StashIconPatch struct {
+	URL      string `json:"url"`
+	Expected string `json:"expectedIconHash"`
+	Hash     string `json:"iconHash"`
+}
+
 type StashUpdatePayload struct {
-	Name  *string      `json:"name"`
-	Items *[]StashItem `json:"items"`
+	Icons []StashIconPatch `json:"icons,omitempty"`
+	Name  *string          `json:"name"`
+	Items *[]StashItem     `json:"items"`
 }
 
 type OpStatus string

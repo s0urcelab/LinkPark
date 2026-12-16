@@ -70,6 +70,12 @@ export const CheckIcon = (p: P) => (
 export const SortIcon = (p: P) => (
   <svg {...base} {...p}><path d="M3 6h13M3 12h9M3 18h5M17 10v10M14 17l3 3 3-3" /></svg>
 )
+export const IncognitoIcon = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M3 11h18M6 11l2-7 4 1 4-1 2 7M10 17q2-2 4 0" />
+    <circle cx="7" cy="17" r="3" /><circle cx="17" cy="17" r="3" />
+  </svg>
+)
 export const ExternalLinkIcon = (p: P) => (
   <svg {...base} {...p}><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
 )

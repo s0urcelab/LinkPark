@@ -1,3 +1,4 @@
+import { byRelevance } from './search'
 import { rankBetween } from './rank'
 import { defaultStashName } from './stash'
 import { hasTag, normalizeTag, normalizeTags, tagKey, UNTAGGED, UNTAGGED_LABEL } from './tags'
@@ -251,13 +252,13 @@ export function countVisits(items: { url?: string; visitCount?: number }[]): Map
 }
 
 /** Returns a new array; ties fall back to most recently added. */
-export function sortBookmarks(list: Bookmark[], key: SortKey, visits?: Map<string, number>): Bookmark[] {
+export function sortBookmarks(list: Bookmark[], key: SortKey, visits?: Map<string, number>, query = ''): Bookmark[] {
   const byAdded = (a: Bookmark, b: Bookmark) => b.created_at - a.created_at
   const v = (b: Bookmark) => visits?.get(visitKey(b.url)) ?? 0
   const out = [...list]
   switch (key) {
     case 'default':
-      return out.sort(compareOrder)
+      return byRelevance(out.sort(compareOrder), query)
     case 'added':
       return out.sort(byAdded)
     case 'visits':
@@ -267,13 +268,4 @@ export function sortBookmarks(list: Bookmark[], key: SortKey, visits?: Map<strin
   }
 }
 
-/** Matches all selected tags (AND) and the free-text query against title, url and tags. */
-export function filterBookmarks(view: Bookmark[], query: string, selectedTags: string[]): Bookmark[] {
-  const q = query.trim().toLowerCase()
-  const keys = selectedTags.map(tagKey)
-  return view.filter((b) => {
-    if (!keys.every((k) => hasTag(b, k))) return false
-    if (!q) return true
-    return b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q) || b.tags.some((t) => t.toLowerCase().includes(q))
-  })
-}
+export { filterBookmarks } from './search'

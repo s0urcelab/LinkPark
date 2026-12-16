@@ -15,6 +15,7 @@ export interface PopupState {
   /** Each view keeps its own search. */
   queries: Record<PopupTab, string>
   tags: string[]
+  manualSearch?: boolean
   scrollTop: number
   /** Expanded stash groups; the rest show only their header. */
   stashOpen: string[]
@@ -26,11 +27,16 @@ export interface ToolbarIcon {
 }
 
 export interface IconCandidate {
+  stash?: boolean
   minVersion?: number
   id?: string
   url: string
   hash: string
   expected: string
+}
+
+export function stashIconKey(url: string, expected = '') {
+  return 'stash:' + expected + ':' + url
 }
 
 export interface StorageSchema {

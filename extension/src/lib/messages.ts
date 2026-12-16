@@ -3,7 +3,7 @@ import type { ImportResponse, Op, UpdatePayload } from './types'
 
 export type Message =
   | { type: 'iconPriority'; hash: string }
-  | { type: 'add'; url: string; title: string; favicon?: string; tags?: string[] }
+  | { type: 'add'; iconHash?: string; url: string; title: string; favicon?: string; tags?: string[] }
   | { type: 'update'; id: string; patch: UpdatePayload }
   | { type: 'delete'; id: string }
   /** Prebuilt ops from the UI (reordering, tag management, stashes). */

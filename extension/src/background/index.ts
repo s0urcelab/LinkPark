@@ -102,7 +102,7 @@ function syncSoon(): void {
   syncTimer = setTimeout(() => void engine.sync(), 300)
 }
 
-async function addBookmark(input: { url: string; title: string; favicon?: string; tags?: string[] }): Promise<AddResult> {
+async function addBookmark(input: { iconHash?: string; url: string; title: string; favicon?: string; tags?: string[] }): Promise<AddResult> {
   const settings = await getItem('settings')
   if (!isConfigured(settings)) {
     await chrome.runtime.openOptionsPage()
@@ -120,7 +120,11 @@ async function addBookmark(input: { url: string; title: string; favicon?: string
   const title = input.title.trim() || url
   const op = makeCreateOp({ tags: input.tags, url, title, rank: rankForTags(bookmarks, input.tags ?? []) })
   await engine.enqueue(op)
-  void icons.capture({ id: op.id, url }, input.favicon).catch(() => undefined)
+  if (input.iconHash) {
+    await icons.remember([{ id: op.id, url, hash: input.iconHash, expected: '' }])
+  } else {
+    void icons.capture({ id: op.id, url }, input.favicon).catch(() => undefined)
+  }
   syncSoon()
   await flash('+', '#16a34a')
   // Callers that already chose tags (or a later edit) are left alone; see autotagNewBookmark.
@@ -180,9 +184,14 @@ async function stashWindow(windowId: number): Promise<StashResult> {
     await chrome.runtime.openOptionsPage()
     return { status: 'unconfigured' }
   }
-  const items = stashItemsFromTabs(await chrome.tabs.query({ windowId }))
+  const tabs = await chrome.tabs.query({ windowId })
+  const items = stashItemsFromTabs(tabs)
   if (items.length === 0) return { status: 'empty' }
+  const byUrl = new Map(Object.values((await getItem('cache')).bookmarks).map(b => [b.url, b]))
+  for (const item of items) item.iconHash = byUrl.get(item.url)?.iconHash
   await engine.enqueue(makeStashCreateOp(items))
+  const sources = new Map(tabs.map(t => [t.url ?? '', t.favIconUrl]))
+  void icons.captureStash(items, sources).catch(() => undefined)
   syncSoon()
   return { status: 'stashed', count: items.length }
 }
@@ -210,7 +219,11 @@ async function runImport(plan: ImportPlan): Promise<{ imported: number; skipped:
   }
   // Stashes list newest first; stepping the timestamps back keeps folder order top-down.
   const now = Date.now()
-  for (const [i, s] of plan.stashes.entries()) await engine.enqueue(makeStashCreateOp(s.items, s.name, now - i))
+  for (const [i, s] of plan.stashes.entries()) {
+    const metadata = s.items.map(({ url, title }) => ({ url, title }))
+    await engine.enqueue(makeStashCreateOp(metadata, s.name, now - i))
+    await rememberImport(s.items.flatMap(({ url, iconHash }) => iconHash ? [{ stash: true, url, hash: iconHash, expected: '' }] : []))
+  }
   await patchItem('onboarding', { importDone: true })
   await engine.sync({ full: true })
   return { imported, skipped }
@@ -232,7 +245,15 @@ async function handle(msg: Message): Promise<unknown> {
       syncSoon()
       return
     case 'ops':
-      for (const op of msg.ops) await engine.enqueue(op)
+      for (const op of msg.ops) {
+        if (op.entity === 'stash' && op.type === 'create') {
+          // A bookmark can still have an offline candidate when it moves to the stash.
+          const items = op.payload.items.map(({ url, title }) => ({ url, title }))
+          await engine.enqueue({ ...op, payload: { ...op.payload, items } })
+          await icons.remember(op.payload.items.flatMap(({ url, iconHash }) =>
+            iconHash ? [{ stash: true, url, hash: iconHash, expected: '' }] : []))
+        } else await engine.enqueue(op)
+      }
       syncSoon()
       return
     case 'stashWindow':
@@ -312,6 +333,8 @@ chrome.tabs.onUpdated.addListener((_id, change, tab) => {
   if (!change.favIconUrl || !url || tab.incognito) return
   void getItem('cache').then(cache => {
     const bookmark = Object.values(cache.bookmarks).find(b => b.url === url)
+    const items = Object.values(cache.stashes).flatMap(s => s.items.filter(i => i.url === url))
+    if (items.length) void icons.captureStash(items, new Map([[url, change.favIconUrl]])).catch(() => undefined)
     if (bookmark) return icons.capture(bookmark, change.favIconUrl)
   }).catch(() => undefined)
 })

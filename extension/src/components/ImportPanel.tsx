@@ -61,16 +61,18 @@ export function ImportPanel({ onFinished, onSkip }: { onFinished?(): void; onSki
     setPhase({ kind: 'importing' })
     try {
       const items = plan.items.map(item => ({ ...item }))
-      const total = items.length
+      const stashes = structuredClone(plan.stashes)
+      const links = [...items, ...stashes.flatMap(s => s.items)]
+      const total = links.length
       let done = 0
-      await parallel(items, async item => {
+      await parallel(links, async item => {
         item.iconHash = await captureIcon(item.url, item.favicon).catch(() => undefined)
         delete item.favicon
         done++
         if (done === 1 || done % 25 === 0) setPhase({ kind: 'importing', icons: { done, total } })
       })
       setPhase({ kind: 'importing' })
-      const res = await send({ type: 'import', ...plan, items })
+      const res = await send({ type: 'import', ...plan, items, stashes })
       setPhase({ kind: 'done', ...res, stashes: plan.stashes.length })
       onFinished?.()
     } catch (e) {

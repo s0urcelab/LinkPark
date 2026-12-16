@@ -199,5 +199,5 @@ body {
 }
 
 mark {
-  @apply rounded-sm bg-mint/70 text-forest dark:bg-mint/25 dark:text-mint;
+  @apply rounded-sm bg-amber-200 text-amber-950 dark:bg-amber-300/25 dark:text-amber-100;
 }

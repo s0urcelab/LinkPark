@@ -8,6 +8,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith('.') && !specifier.endsWith('.ts')) specifier += '.ts'
   return next(specifier, context)
 } })
+let retained
 const local = new Map()
 const remote = new Map()
 const state = { settings: { serverUrl: 'https://test', token: 'token' }, syncState: { status: 'idle' },
@@ -18,7 +19,7 @@ globalThis.chrome = { storage: { local: {
 } } }
 mock.module('../lib/iconDb.ts', { exports: {
   hashIcon, getIcon: async key => local.get(key), putIcon: async (key, blob) => local.set(key, blob),
-  iconKeys: async () => [...local.keys()], pruneIcons: async () => {},
+  iconKeys: async () => [...local.keys()], pruneIcons: async keep => { retained = keep },
 } })
 let fail = true, uploads = 0, downloads = 0
 const api = {
@@ -30,7 +31,17 @@ const api = {
   },
   downloadIcon: async (_, hash) => { downloads++; return remote.get(hash) },
   postOps: async (_, ops) => {
-    for (const { id, payload } of ops) {
+    for (const { id, entity, payload } of ops) {
+      if (entity === 'stash') {
+        assert.equal(payload.items, undefined)
+        for (const p of payload.icons) {
+          assert.ok(remote.has(p.iconHash))
+          for (const i of state.cache.stashes[id].items) {
+            if (i.url === p.url && (i.iconHash || '') === p.expectedIconHash) i.iconHash = p.iconHash
+          }
+        }
+        continue
+      }
       const b = state.cache.bookmarks[id]
       assert.equal(payload.expectedUrl, b.url)
       assert.equal(payload.expectedIconHash, b.iconHash || '')
@@ -75,4 +86,41 @@ test('offline queue survives restart, shared image transfers once and a second c
   remote.set(hash, new Blob(['wrong image']))
   await b.schedule()
   assert.equal(local.size, 0)
+})
+
+test('stash shares uploads with bookmarks, follows moves, restores and retains stash-only icons', async () => {
+  const blob = new Blob(['shared icon'])
+  const hash = await hashIcon(blob)
+  const url = 'https://shared.test/'
+  const b = { id: 'b', url }
+  const s = { id: 's', items: [{ url }, { url }] }
+  state.cache = { version: 5, bookmarks: { b }, stashes: { s } }
+  state.outbox = [{ entity: 'stash', type: 'update', payload: { items: s.items } }]
+  local.set(hash, blob)
+  fail = true
+  uploads = 0
+  const sync = createIconSync(engine)
+  await sync.importWriter()([{ url, hash, expected: '' }, { stash: true, url, hash, expected: '' }])
+  await sync.schedule()
+  assert.equal(state.iconCandidates.length, 2)
+  fail = false
+  await sync.schedule()
+  assert.equal(b.iconHash, hash)
+  assert.equal(state.iconCandidates.length, 1)
+  state.outbox = []
+  const moved = { id: 'm', items: [s.items.pop()] }
+  state.cache.stashes.m = moved
+  await createIconSync(engine).schedule()
+  assert.equal(uploads, 1)
+  assert.equal(state.iconCandidates.length, 0)
+  assert.equal(s.items[0].iconHash, hash)
+  assert.equal(moved.items[0].iconHash, hash)
+  state.cache.bookmarks = {}
+  state.iconMaintenance = { at: 0 }
+  local.clear()
+  s.items.push({ url })
+  await sync.schedule()
+  assert.equal(local.get(hash), blob)
+  assert.ok(retained.has(hash))
+  assert.equal(s.items[1].iconHash, hash)
 })
