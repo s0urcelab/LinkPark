@@ -378,7 +378,7 @@ export function App() {
             <ContextMenuTrigger asChild>
               <ul
                 ref={listRef}
-                className="scroll-area mx-3 mt-1.5 mb-3 flex-1 pb-2"
+                className="scroll-area ml-3 mr-0.5 mt-1.5 mb-3 flex-1 pb-2"
                 // The editor panel is anchored to its row, so freezing the list keeps the
                 // two together; the popover itself still scrolls internally.
                 data-frozen={editing !== null}

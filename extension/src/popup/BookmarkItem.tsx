@@ -3,7 +3,7 @@ import { Favicon } from '../components/Favicon'
 import { Highlight } from '../components/Highlight'
 import { matchDetails } from '../lib/search'
 import type { Bookmark } from '../lib/types'
-import { linkButtonProps } from './LinkActions'
+import { LinkHandle, linkButtonProps } from './LinkActions'
 import { BookmarkEditor } from './BookmarkEditor'
 
 interface Props {
@@ -40,14 +40,17 @@ function hostname(url: string): string {
  * the pointer, and no row can leak the browser's native menu.
  */
 export function BookmarkItem({ bookmark: b, pending, compact, visits, query, editing, allTags, notify, onDone, onTagClick, rowProps, rowClass = '' }: Props) {
+  const { draggable, ...row } = rowProps ?? {}
   const link = linkButtonProps(b.url, notify)
 
   const details = query ? matchDetails(b, query) : null
   if (compact) {
     const reason = details && [...details.tags.map((t) => `#${t}`), details.snippet].filter(Boolean).join(' · ')
     return (
-      <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}>
-        <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} size={16} />
+      <li {...row} data-bookmark-id={b.id} className={`hover-row relative flex select-none items-center gap-2.5 rounded-md px-2 py-1.5 ${rowClass}`}>
+        <LinkHandle draggable={draggable} url={b.url} notify={notify}>
+          <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} size={16} />
+        </LinkHandle>
         <button
           className="row-link flex min-w-0 flex-1 flex-col justify-center self-stretch text-left"
           {...link}
@@ -66,10 +69,12 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
   const host = hostname(b.url)
   const address = details?.urlTerms.some((term) => !host.toLowerCase().includes(term)) ? details.snippet : host
   return (
-    <li {...rowProps} data-bookmark-id={b.id} className={`hover-row relative flex items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
+    <li {...row} data-bookmark-id={b.id} className={`hover-row relative flex select-none items-start gap-3 rounded-lg px-2 py-2 ${rowClass}`}>
       {/* Same height as the title line (`text-sm` / `leading-normal`), so the icon centers on the glyphs instead of the top of the line box. */}
       <div className="flex h-[calc(0.875rem*1.5)] shrink-0 items-center">
-        <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} />
+        <LinkHandle draggable={draggable} url={b.url} notify={notify}>
+          <Favicon url={b.url} stored={b.favicon} iconHash={b.iconHash} />
+        </LinkHandle>
       </div>
       <div className="min-w-0 flex-1">
         <button className="row-link block w-full text-left" {...link} title={b.url}>
@@ -90,7 +95,7 @@ export function BookmarkItem({ bookmark: b, pending, compact, visits, query, edi
               <button
                 key={t}
                 onClick={() => onTagClick(t)}
-                className="rounded bg-mint/35 px-1.5 py-px text-[11px] text-forest/80 hover:bg-mint hover:text-forest dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-mint/20 dark:hover:text-mint"
+                className="relative z-1 rounded bg-mint/35 px-1.5 py-px text-[11px] text-forest/80 hover:bg-mint hover:text-forest dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-mint/20 dark:hover:text-mint"
               >
                 <Highlight text={t} query={query} />
               </button>

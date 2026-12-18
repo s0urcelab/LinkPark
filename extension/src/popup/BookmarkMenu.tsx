@@ -74,7 +74,7 @@ export function BookmarkMenu({ bookmark, bookmarks, onEdit, onDismiss, onNotify 
     <LinkMenu
       item={bookmark}
       notify={onNotify}
-      deleteTitle="删除这个书签？"
+      deleteKey={bookmark?.id}
       onDelete={({ id }) => {
         onDismiss(id)
         void send({ type: 'delete', id })

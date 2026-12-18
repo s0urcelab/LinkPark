@@ -1,5 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
+import { useEffect, useState, type HTMLAttributes, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { CopyIcon, ExternalLinkIcon, IncognitoIcon, TrashIcon } from '../components/icons'
 
@@ -38,52 +37,81 @@ export function linkButtonProps(url: string, notify: Notify) {
   }
 }
 
+// Keep drag events bubbling to the row, but only start a drag on its icon.
+export function LinkHandle({ draggable, url, notify, children }: {
+  draggable?: HTMLAttributes<HTMLElement>['draggable']
+  url: string
+  notify: Notify
+  children: ReactNode
+}) {
+  return (
+    <span
+      className="relative z-1 -m-1 shrink-0 cursor-pointer p-1 [&_img]:pointer-events-none"
+      draggable={draggable}
+      title={draggable ? '拖动图标调整位置' : url}
+      {...linkButtonProps(url, notify)}
+    >
+      {children}
+    </span>
+  )
+}
+
+export function DeleteMenuItem({ disabled, label = '删除', confirmLabel = '确认删除', onDelete }: {
+  disabled?: boolean
+  label?: string
+  confirmLabel?: string
+  onDelete(): void
+}) {
+  const [armed, setArmed] = useState(false)
+  useEffect(() => {
+    if (!armed) return
+    const timer = setTimeout(() => setArmed(false), 3000)
+    return () => clearTimeout(timer)
+  }, [armed])
+
+  return (
+    <ContextMenuItem
+      variant="destructive"
+      disabled={disabled}
+      onSelect={(event) => {
+        if (armed) return onDelete()
+        event.preventDefault() // Keep the menu open for the second selection.
+        setArmed(true)
+      }}
+    >
+      <TrashIcon />
+      {armed ? confirmLabel : label}
+    </ContextMenuItem>
+  )
+}
+
 interface LinkMenuProps<T> {
   item?: T
-  deleteTitle: string
+  deleteKey?: string
   onDelete(item: T): void
   notify: Notify
   children: ReactNode
 }
 
-export function LinkMenu<T extends { url: string; title: string }>({ item, deleteTitle, onDelete, notify, children }: LinkMenuProps<T>) {
-  // Keep the selected item after Radix closes the menu and clears its target.
-  const [confirm, setConfirm] = useState<T | null>(null)
+export function LinkMenu<T extends { url: string; title: string }>({ item, deleteKey, onDelete, notify, children }: LinkMenuProps<T>) {
   return (
-    <>
-      <ContextMenuContent className="w-48">
-        <ContextMenuItem disabled={!item} onSelect={() => item && void openLink(item.url, 'tab', notify)}>
-          <ExternalLinkIcon />
-          在新标签页中打开
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!item} onSelect={() => item && void openLink(item.url, 'incognito', notify)}>
-          <IncognitoIcon />
-          在无痕窗口中打开
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!item} onSelect={() => item && void navigator.clipboard.writeText(item.url).catch(() => notify('复制链接失败'))}>
-          <CopyIcon />
-          复制链接
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        {children}
-        <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" disabled={!item} onSelect={() => item && setConfirm(item)}>
-          <TrashIcon />
-          删除…
-        </ContextMenuItem>
-      </ContextMenuContent>
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{deleteTitle}</AlertDialogTitle>
-            <AlertDialogDescription className="break-all">{confirm?.title || confirm?.url}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction onClick={() => confirm && onDelete(confirm)}>删除</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+    <ContextMenuContent className="w-48">
+      <ContextMenuItem disabled={!item} onSelect={() => item && void openLink(item.url, 'tab', notify)}>
+        <ExternalLinkIcon />
+        在新标签页中打开
+      </ContextMenuItem>
+      <ContextMenuItem disabled={!item} onSelect={() => item && void openLink(item.url, 'incognito', notify)}>
+        <IncognitoIcon />
+        在无痕窗口中打开
+      </ContextMenuItem>
+      <ContextMenuItem disabled={!item} onSelect={() => item && void navigator.clipboard.writeText(item.url).catch(() => notify('复制链接失败'))}>
+        <CopyIcon />
+        复制链接
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      {children}
+      <ContextMenuSeparator />
+      <DeleteMenuItem key={deleteKey} disabled={!item} onDelete={() => item && onDelete(item)} />
+    </ContextMenuContent>
   )
 }

@@ -57,7 +57,7 @@ export function useRowDrag<T>(onMove: (source: Source<T>, group: string, slot: n
   }
 
   function rowClass(group: string, index: number) {
-    const cls = ['relative cursor-grab select-none [&_img]:pointer-events-none [&_.row-link]:cursor-grab']
+    const cls = ['relative cursor-grab select-none [&_img]:pointer-events-none']
     if (source?.group === group && source.index === index) cls.push('opacity-40')
     if (over?.group === group && over.index === index) {
       cls.push('after:pointer-events-none after:absolute after:inset-x-1 after:h-0.5 after:bg-forest dark:after:bg-mint')

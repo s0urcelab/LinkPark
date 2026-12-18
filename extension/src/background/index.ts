@@ -15,6 +15,8 @@ import { describeSync, type SyncTone } from '../lib/syncStatus'
 import type { UpdatePayload } from '../lib/types'
 
 const MENU_PAGE = 'linkpark-add-page'
+const MENU_ADD_TAB = 'linkpark-add-tab'
+const MENU_STASH_TAB = 'linkpark-stash-tab'
 const MENU_STASH = 'linkpark-stash-window'
 const MENU_SYNC = 'linkpark-sync-now'
 const RETRY_ALARM = 'linkpark-retry'
@@ -179,12 +181,15 @@ async function autotagNewBookmark(id: string, page: { url: string; title: string
 }
 
 async function stashWindow(windowId: number): Promise<StashResult> {
+  return stashTabs(await chrome.tabs.query({ windowId }))
+}
+
+async function stashTabs(tabs: chrome.tabs.Tab[]): Promise<StashResult> {
   const settings = await getItem('settings')
   if (!isConfigured(settings)) {
     await chrome.runtime.openOptionsPage()
     return { status: 'unconfigured' }
   }
-  const tabs = await chrome.tabs.query({ windowId })
   const items = stashItemsFromTabs(tabs)
   if (items.length === 0) return { status: 'empty' }
   const byUrl = new Map(Object.values((await getItem('cache')).bookmarks).map(b => [b.url, b]))
@@ -294,7 +299,9 @@ chrome.runtime.onMessage.addListener((msg: Message, _sender, sendResponse) => {
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU_PAGE, title: '添加到 LinkPark', contexts: ['page'] })
-    chrome.contextMenus.create({ id: MENU_STASH, title: '暂存当前窗口的所有标签页', contexts: ['action'] })
+    chrome.contextMenus.create({ id: MENU_ADD_TAB, title: '收藏当前标签页', contexts: ['action'] })
+    chrome.contextMenus.create({ id: MENU_STASH_TAB, title: '暂存当前标签页', contexts: ['action'] })
+    chrome.contextMenus.create({ id: MENU_STASH, title: '暂存所有标签页', contexts: ['action'] })
     chrome.contextMenus.create({ id: MENU_SYNC, title: '立即同步', contexts: ['action'] })
   })
   if (reason === chrome.runtime.OnInstalledReason.INSTALL) {
@@ -304,12 +311,16 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === MENU_SYNC) return engine.sync({ full: true })
-  if (info.menuItemId === MENU_STASH) {
-    // The menu click is the user gesture; request before awaiting anything else.
-    const granted = chrome.permissions.request(TABS_PERMISSION).catch(() => false)
+  if (info.menuItemId === MENU_STASH || info.menuItemId === MENU_STASH_TAB) {
     try {
-      if (!(await granted)) return await flash('×', '#dc2626')
-      const res = await stashWindow(tab?.windowId ?? chrome.windows.WINDOW_ID_CURRENT)
+      let res: StashResult
+      if (info.menuItemId === MENU_STASH_TAB) {
+        res = await stashTabs(tab ? [tab] : [])
+      } else {
+        // Only reading other tabs needs the optional tabs permission.
+        if (!(await chrome.permissions.request(TABS_PERMISSION))) return await flash('×', '#dc2626')
+        res = await stashWindow(tab?.windowId ?? chrome.windows.WINDOW_ID_CURRENT)
+      }
       if (res.status === 'stashed') await flash(res.count > 99 ? '99+' : String(res.count), '#16a34a')
       else if (res.status === 'empty') await flash('0', '#6b7280')
     } catch {
@@ -317,7 +328,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
     return
   }
-  const url = info.pageUrl || tab?.url || ''
+  if (info.menuItemId !== MENU_PAGE && info.menuItemId !== MENU_ADD_TAB) return
+  const url = (info.menuItemId === MENU_PAGE && info.pageUrl) || tab?.url || ''
   const title = tab?.title || url
   try {
     const res = await addBookmark({ url, title, favicon: tab?.favIconUrl })
